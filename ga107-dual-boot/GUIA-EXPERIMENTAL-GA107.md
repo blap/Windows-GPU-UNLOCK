@@ -224,8 +224,10 @@ antes de qualquer escrita — não é sucesso, mas é o desfecho seguro.
   GA107 não foi provada. Um asset incompatível pode derrubar o engine ou
   travar o boot.
 - **Tela preta sem fallback.** A iGPU está ausente no firmware (RUN06) e o
-  painel é da dGPU. O release do driver pode apagar a tela; a recuperação é
-  desligar fisicamente (bateria interna, sem remoção).
+  painel é da dGPU. O release do driver pode apagar a tela. O app tenta
+  reconectar o driver de firmware quando a rota se perde antes da transação,
+  mas isso não cobre uma tela perdida durante ou depois da escrita; nesse caso
+  a recuperação é desligar fisicamente (bateria interna, sem remoção).
 - **FLR em notebook híbrido.** O FLR é suportado no config, mas o
   comportamento neste notebook não foi validado. Se a limpeza falhar, o app
   tenta conter o BME e trava para não devolver o controle sujo ao firmware.
@@ -245,10 +247,16 @@ antes de qualquer escrita — não é sucesso, mas é o desfecho seguro.
 
 - **Cancelou, timeout ou recusa:** nada foi escrito. Desligue, remova o
   pendrive, reative Secure Boot e BitLocker.
-- **Tela apagou após o `U`:** aguarde alguns minutos (o relatório é gravado e
-  sincronizado a cada linha). Se não houver sinal de vida, segure o power por
-  ~10–30 s. Remova o pendrive e ligue. A bateria é interna; não tente abrir o
-  notebook.
+- **Tela apagou após o `U`:** o app tenta se recuperar sozinho apenas se a
+  rota do painel desaparecer **antes** de qualquer escrita na GPU (janela entre
+  o release do driver de firmware e o início da transação): ele fecha a posse
+  exclusiva, reconecta os drivers de firmware, refaz a checagem de display e
+  grava `console restore: status=… display=…` no `REPORT.TXT`. A tentativa é
+  abortada e o app trava do mesmo jeito; a recuperação serve para você ler a
+  mensagem `STOP`. Se a tela continuar apagada, aguarde alguns minutos (o
+  relatório é gravado e sincronizado a cada linha). Se não houver sinal de
+  vida, segure o power por ~10–30 s. Remova o pendrive e ligue. A bateria é
+  interna; não tente abrir o notebook.
 - **Mensagem `STOP: cleanup cannot be proven`:** desligue fisicamente; não
   continue para o Windows. No próximo boot, rode o diagnóstico read-only e
   guarde o `REPORT.TXT` da run que travou.

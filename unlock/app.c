@@ -984,6 +984,26 @@ static EFI_STATUS Arm(VOID) {
   return EFI_TIMEOUT;
 #endif
 }
+/* Best-effort console recovery for the narrow pre-transaction window: the
+   firmware display driver was released, the panel route vanished, and no GPU
+   write, DMA, mapping or FLR has happened. Re-bind the firmware drivers so the
+   STOP message is visible; the caller still aborts the attempt. */
+static EFI_STATUS RestoreConsole(VOID) {
+  if(!Gu.bs || !Gu.bs->ConnectController || !Gu.handle)return EFI_UNSUPPORTED;
+  if(Gu.started || Gu.dma_count || Gu.allocations || Gu.fault || Gu.retained)return EFI_ACCESS_DENIED;
+  /* ConnectController cannot re-bind a driver while our EXCLUSIVE PciIo open
+     is still held, so drop it first. */
+  if(Gu.owned) {
+    EFI_STATUS closed=Gu.bs->CloseProtocol(Gu.handle,&PciGuid,Gu.image,NULL);
+    GuLog("console restore: ownership close=%#llx\n",(unsigned long long)closed);
+    if(EFI_ERROR(closed))return closed;
+    Gu.owned=FALSE;
+  }
+  EFI_STATUS status=Gu.bs->ConnectController(Gu.handle,NULL,NULL,TRUE);
+  Gu.display_ok=DisplayCheck();
+  GuLog("console restore: status=%#llx display=%u\n",(unsigned long long)status,(unsigned)Gu.display_ok);
+  return GuLogReady()?status:EFI_DEVICE_ERROR;
+}
 static VOID Halt(VOID) {
   Gu.retained=TRUE;
   GuLogText("STOP: cleanup cannot be proven. Resources remain reserved.\nPOWER OFF using the physical power button; do not continue to Windows.\n");
@@ -1095,8 +1115,12 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE Image,EFI_SYSTEM_TABLE *St) {
     status=Step(EFI_ERROR(released)?released:EFI_ERROR(refreshed)?refreshed:Gu.pci!=prior?EFI_COMPROMISED_DATA:EFI_SUCCESS);
     if(EFI_ERROR(status))goto finish;
     Stage="ownership-after-release";status=Step(GuClaimController());if(EFI_ERROR(status))goto finish;
-    Stage="display-after-release";Gu.display_ok=DisplayCheck();if(!Gu.display_ok)Gu.profile_verified=FALSE;
-    status=Step(Gu.display_ok?EFI_SUCCESS:EFI_UNSUPPORTED);if(EFI_ERROR(status))goto finish;
+    Stage="display-after-release";Gu.display_ok=DisplayCheck();
+    BOOLEAN lost=!Gu.display_ok;if(lost)Gu.profile_verified=FALSE;
+    /* The attempt is over either way; recovering the console only makes the
+       STOP message readable. Never re-evaluate the gate and continue. */
+    if(lost && !attempted)RestoreConsole();
+    status=Step(lost?EFI_UNSUPPORTED:EFI_SUCCESS);if(EFI_ERROR(status))goto finish;
     Stage="decode-after-release";status=Step(RestoreDecode());if(EFI_ERROR(status))goto finish;
     Stage="config-after-release";status=Step(ConfigCheck(FALSE));if(EFI_ERROR(status))goto finish;
     Stage="bar0-after-release";status=Step(BarCheck());if(EFI_ERROR(status))goto finish;

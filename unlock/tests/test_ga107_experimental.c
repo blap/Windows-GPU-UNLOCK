@@ -68,6 +68,14 @@ static void no_effects(void) {
 static EFI_STATUS EFIAPI changed_display_disconnect(EFI_HANDLE h,EFI_HANDLE a,EFI_HANDLE c) {
   EFI_STATUS result=disconnect(h,a,c);parent_id^=1;return result;
 }
+/* Re-binding the released firmware driver reinstalls the GOP whose PCI parent
+   is the target again; the restore path must then see the panel route return. */
+static EFI_STATUS EFIAPI ga107_exp_connect(EFI_HANDLE h,EFI_HANDLE *image,
+    EFI_DEVICE_PATH_PROTOCOL *remaining,BOOLEAN recursive) {
+  CHECK(parent_id!=GU_BOARD_ID); /* the route really was lost before re-binding */
+  EFI_STATUS status=connect_controller(h,image,remaining,recursive);
+  parent_id=GU_BOARD_ID;parent_subsystem=GU_BOARD_SUBSYSTEM;return status;
+}
 static EFI_STATUS EFIAPI changed_cold_disconnect(EFI_HANDLE h,EFI_HANDLE a,EFI_HANDLE c) {
   EFI_STATUS result=disconnect(h,a,c);registers[SS0/4]^=1;return result;
 }
@@ -188,7 +196,8 @@ int main(int argc,char **argv) {
   for(unsigned i=0;i<sizeof(modes_to_test)/sizeof(modes_to_test[0]);i++) {
     enum app_case mode=modes_to_test[i];ga107_exp_setup(mode);
     BOOLEAN changed_cold=i==10;if(changed_cold)bs.DisconnectController=changed_cold_disconnect;
-    BOOLEAN changed_display=i==11;if(changed_display)bs.DisconnectController=changed_display_disconnect;
+    BOOLEAN changed_display=i==11;
+    if(changed_display){bs.DisconnectController=changed_display_disconnect;bs.ConnectController=ga107_exp_connect;}
     EFI_STATUS result=EFI_ABORTED;if(!setjmp(escape_halt))result=efi_main(H(1),&st);
     if(!changed_cold && !changed_display && (mode==APP_SUCCESS || mode==APP_HANDOFF || mode==APP_HANDOFF_CONFIG)) {
       CHECK(result==EFI_SUCCESS && !halted && Gu.started && Gu.quiesced && !Gu.allocations);
@@ -206,9 +215,16 @@ int main(int argc,char **argv) {
       no_effects();CHECK(prompt && key_reset && key_calls==(UINTN)(mode==APP_TIMEOUT || mode==APP_HANDOFF_TIMEOUT?300:1));
     } else {
       CHECK(halted && Gu.retained && !(config[4]&4));
-      if(mode==APP_HANDOFF_PROM || changed_cold || changed_display)CHECK(!Gu.started && !fake.maps && !Gu.profile_verified);
+      if(changed_display) {
+        /* The lost route is restored for visibility, but the run still aborts
+           and halts: nothing is allowed to continue into the transaction. */
+        CHECK(connect_calls==1 && close_protocol_calls==1 && !Gu.owned && !Gu.started);
+        CHECK(strstr(report_text,"console restore: status=0 display=1"));
+        CHECK(!fake.maps && !Gu.profile_verified);
+      } else if(mode==APP_HANDOFF_PROM || changed_cold)CHECK(!Gu.started && !fake.maps && !Gu.profile_verified);
       else CHECK(Gu.started && Gu.allocations);
     }
+    if(!changed_display)CHECK(connect_calls==0);
     printf("Exact GA107 app %s: PASS (simulated)\n",app_names[mode]);dispose_host_fixture();
   }
   for(int i=0;i<5;i++)free((VOID *)originals[i].firmware.data);

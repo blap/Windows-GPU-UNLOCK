@@ -72,7 +72,7 @@ static EFI_LOADED_IMAGE_PROTOCOL owner_image;
 static EFI_DRIVER_BINDING_PROTOCOL owner_binding;
 static EFI_PCI_IO_PROTOCOL replacement_pci;
 static BOOLEAN bound,late_pci_change;
-static UINTN disconnect_calls;
+static UINTN disconnect_calls,connect_calls;
 static UINTN attribute_enables;
 static UINT64 enabled_attributes;
 static EFI_SIMPLE_FILE_SYSTEM_PROTOCOL fs;
@@ -259,6 +259,14 @@ static EFI_STATUS EFIAPI disconnect(EFI_HANDLE h,EFI_HANDLE agent,EFI_HANDLE chi
   if(app_mode==APP_HANDOFF_PROM)registers[0x300000/4]^=1;
   if(app_mode==APP_HANDOFF_MISSING_PCI)pci.Pci.Read=stale_read;
   return EFI_SUCCESS;
+}
+static EFI_STATUS EFIAPI connect_controller(EFI_HANDLE h,EFI_HANDLE *image,EFI_DEVICE_PATH_PROTOCOL *remaining,BOOLEAN recursive) {
+  /* Only the pre-transaction display-loss path may reconnect drivers, and only
+     after releasing our own EXCLUSIVE PciIo open. */
+  CHECK(h==H(3) && !image && !remaining && recursive);
+  CHECK(disconnect_calls==1 && close_protocol_calls==1);
+  CHECK(!exclusive && !Gu.owned && Gu.armed && !Gu.started && !Gu.allocations && !Gu.fault);
+  connect_calls++;return EFI_SUCCESS;
 }
 static EFI_STATUS EFIAPI open_protocol(EFI_HANDLE h,EFI_GUID *g,VOID **p,EFI_HANDLE agent,EFI_HANDLE controller,UINT32 attributes) {
   CHECK(h==H(3) && guid(g,&pg) && agent==H(1) && !controller);
@@ -483,7 +491,7 @@ static void app_setup(enum app_case mode) {
   memset(capture_bytes,0,sizeof(capture_bytes));memset(capture_files,0,sizeof(capture_files));
   exclusive_calls=close_protocol_calls=key_calls=watchdog_calls=report_bytes=file_closes=0;prom_bytes=0;
   query_calls=0;query_allocation=NULL;
-  disconnect_calls=0;bound=mode>=APP_HANDOFF && mode!=APP_MASTER_ENABLE_ERROR_CLEAR_BAD;
+  disconnect_calls=0;connect_calls=0;bound=mode>=APP_HANDOFF && mode!=APP_MASTER_ENABLE_ERROR_CLEAR_BAD;
   late_pci_change=FALSE;attribute_enables=0;enabled_attributes=0;
   memset(&owner_binding,0,sizeof(owner_binding));memset(&owner_image,0,sizeof(owner_image));
   owner_binding.DriverBindingHandle=mode==APP_HANDOFF_BINDING?H(11):H(8);
@@ -500,7 +508,7 @@ static void app_setup(enum app_case mode) {
   bs.Stall=app_stall;bs.SetWatchdogTimer=watchdog;bs.HandleProtocol=handle;bs.LocateHandleBuffer=locate;
   bs.FreePool=app_free_pool;
   bs.OpenProtocolInformation=open_info;bs.OpenProtocol=open_protocol;bs.CloseProtocol=close_protocol;
-  bs.ProtocolsPerHandle=protocols;bs.DisconnectController=disconnect;
+  bs.ProtocolsPerHandle=protocols;bs.DisconnectController=disconnect;bs.ConnectController=connect_controller;
   bs.RaiseTPL=raise_tpl;bs.RestoreTPL=restore_tpl;pci.GetLocation=location;pci.GetBarAttributes=bar_info;
   pci.Pci.Read=app_read_config;pci.Attributes=mode==APP_DECODE_NO_API?NULL:attributes;
   replacement_pci=pci;replacement_pci.Pci.Read=replacement_read;replacement_pci.Pci.Write=replacement_write;

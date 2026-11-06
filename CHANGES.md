@@ -53,6 +53,14 @@
 - Document Windows-native asset generation (Python 3.13 + `zstd`, no `make`) in
   `docs/ASSETS.en.md`/`ASSETS.ko.md`; at this pin the upstream generators shell
   out to `zstd` and do not require Python 3.14.
+- Restore the console automatically when the panel route is lost between the
+  driver release and the first GPU write. `RestoreConsole` closes our own
+  EXCLUSIVE PciIo open, calls `ConnectController` for the firmware drivers,
+  reruns the display gate and logs `console restore: status=… display=…`. The
+  attempt still aborts and halts; the restore only makes the `STOP` message
+  readable and is refused once a write, DMA, mapping or FLR has started. The
+  host fixture asserts it runs exactly for the lost-route case and never on
+  clean, escape/timeout or post-release cold/PROM failures.
 - Document `ga107-dual-boot/GUIA-EXPERIMENTAL-GA107.md` (build, USB layout,
   assets, checked preconditions, risks, recovery) and update the GA107 README
   and preflight guide. The default artifact stays read-only; no hardware
