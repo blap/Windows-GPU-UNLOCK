@@ -70,7 +70,9 @@ try {
   }
  }
   if($WithLocalFixtures) {
-   $jobs+=@{Name='sha';Sources=@('tests/test_sha256.c','sha256.c');Defines=@();Args=@($Prom)}
+   # The PROM pin lives in port.h, so the hash job must see the same target definitions.
+   $shaDefs=if($ga107exp){$expDefs}else{$defs}
+   $jobs+=@{Name='sha';Sources=@('tests/test_sha256.c','sha256.c');Defines=$shaDefs;Args=@($Prom)}
    $experimentalArgs=@($Prom,$ColdCapture)
    $haveAssets=Test-Path -LiteralPath (Join-Path $Assets 'gsp_boot_desc_ga102.bin')
    if($haveAssets) {

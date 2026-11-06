@@ -68,7 +68,8 @@ static UINT32 core_captured_config[64];
 static BOOLEAN core_use_capture;
 static UINT32 registers[0x1000000/4];
 #if defined(GU_EXPERIMENTAL_GA107)
-static UINT8 gsp_dmem[0x1000]; /* GA107 FWSEC DMEM image is 0x980 bytes. */
+/* GA107 DMEM is 0x980 bytes, moved in 256-byte Falcon units: 0xa00. */
+static UINT8 gsp_dmem[0xa00];
 #else
 static UINT8 gsp_dmem[0x800];
 #endif
@@ -137,7 +138,8 @@ static VOID check_fwsec_image(void) {
   struct gpu_unlock_fwsec fw;UINT32 sig_at;
   CHECK(!gpu_unlock_vbios_fwsec(prom,sizeof(prom),&fw));
 #ifdef GU_EXPERIMENTAL_GA107
-  CHECK(fw.image_off==0x41af4 && fw.image_size==0xed00 && fw.dmem_size==sizeof(gsp_dmem));
+  CHECK(fw.image_off==0x41af4 && fw.image_size==0xed00 && fw.dmem_size==0x980 &&
+    ((fw.dmem_size+255u)&~255u)==sizeof(gsp_dmem));
 #else
   CHECK(fw.image_off==0x4239c && fw.image_size==0xde00 && fw.dmem_size==sizeof(gsp_dmem));
 #endif
@@ -533,12 +535,10 @@ int main(int argc,char **argv) {
       if(mode==DISPLAY_CHANGED)CHECK(fake.gsp_starts==1 && fake.sec2_starts==1 && !fake.flrs);
       if(mode==FWSEC_NO_WPR || mode==PIO_UNAVAILABLE_NO_WPR) {
         CHECK(fake.gsp_starts==1 && !fake.sec2_starts && !fake.flrs);
-#ifdef GU_EXPERIMENTAL_3090
 #ifdef GU_ENTRY_LATCHED
         CHECK(registers[SS0/4]==test_entry_ss0 && registers[SS1/4]==test_entry_ss1);
-#else
+#elif defined(GU_EXPERIMENTAL_3090)
         CHECK(registers[SS0/4]==GU_STOCK_PROFILE_SS0 && registers[SS1/4]==6);
-#endif
 #else
         CHECK(registers[SS0/4]==0x46254040 && registers[SS1/4]==3);
 #endif

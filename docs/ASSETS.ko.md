@@ -8,9 +8,28 @@
 
 ## 상위 도구로 생성
 
-WSL/Linux에서 Git, make, tar, **Python 3.14 이상**을 준비합니다. Python 3.14는 `.tar.zst` 입력 처리 때문에 상위 도구가 요구하는 버전입니다. Windows의 UEFI 빌드/패키징 Python 요구 사항과는 다릅니다.
+### Windows (2026-11-06 검증)
 
-새 작업 디렉터리에서 실행합니다. 아래 명령은 원본을 내려받아 자산을 생성하며 Linux GPU 모듈을 설치하거나 로드하지 않습니다. `sudo`, `make install-*`, DKMS 설치는 이 Windows 절차에 필요하지 않습니다.
+Git, **Python 3.13 이상**, `tar`(Windows 내장 `bsdtar`는 `.tar.xz`를 풀 수 있음), 그리고 `PATH`에 `zstd`를 준비합니다. 이 고정 커밋의 생성 스크립트는 Python의 tar-zstd 지원 대신 외부 `zstd`를 호출하므로 Python 3.14가 필요하지 않습니다. WSL, `make`, `sudo`, DKMS는 필요하지 않습니다.
+
+새 작업 디렉터리에서 실행합니다. 아래 명령은 원본을 내려받아 자산을 생성하며 어떤 GPU 드라이버도 설치하거나 로드하지 않습니다.
+
+```powershell
+git clone https://github.com/Zagitta/gpu-unlock.git gpu-unlock-firmware-source
+cd gpu-unlock-firmware-source
+git checkout --detach 0ebdb1c6308b6a2072be5bf04513472942541956
+python firmware/fetch_artifacts.py .\inputs
+mkdir .\assets.src
+tar -xf .\inputs\NVIDIA-kernel-module-source-610.43.03.tar.xz -C .\assets.src
+python firmware/generate_v67.py (Resolve-Path .\inputs\nvidia-utils-610.43.03-1-x86_64_v3.pkg.tar.zst) .\assets
+python firmware/extract_boot_assets.py .\assets.src\NVIDIA-kernel-module-source-610.43.03 .\assets
+```
+
+이 네 명령은 상위 `make inputs firmware` 대상의 Windows 대응입니다. 원본 Makefile 레시피는 `rm -rf`, `mkdir -p`, `tar -xf`, `realpath`를 사용합니다.
+
+### WSL/Linux
+
+같은 결과를 `make inputs firmware`로 만들 수 있습니다. 상위 README는 Python 3.14 이상을 요구하지만, 이 고정 커밋의 스크립트는 `generate_v67.py`가 `zstd`를 직접 호출하므로 실행 가능한 Python 3이면 충분합니다. `PYTHON`에 사용할 인터프리터를 지정하세요.
 
 ```sh
 git clone https://github.com/Zagitta/gpu-unlock.git gpu-unlock-firmware-source
@@ -19,7 +38,7 @@ git checkout --detach 0ebdb1c6308b6a2072be5bf04513472942541956
 make inputs firmware PYTHON=python3.14 INPUTS="$PWD/inputs" ASSETS="$PWD/assets"
 ```
 
-상위 `fetch_artifacts.py`는 고정 NVIDIA 소스와 nvidia-utils 입력을 SHA-256으로 검증하고, 생성 스크립트가 출력 해시도 검사합니다. 생성한 `assets/`의 아래 5개 `.bin`을 Windows GPU UNLOCK의 로컬 `assets/`로 복사합니다. 상위에서 생성하는 `NVIDIA-LICENSE`와 [firmware/NOTICE.md](https://github.com/Zagitta/gpu-unlock/blob/0ebdb1c6308b6a2072be5bf04513472942541956/firmware/NOTICE.md)도 확인·보관하세요. 생성 과정을 이 공개 준비 세션에서 새로 실행하지는 않았으며, 기존 검증 자산과 패키징 도구로 5개 파일의 크기·해시 일치를 확인했습니다.
+상위 `fetch_artifacts.py`는 고정 NVIDIA 소스와 nvidia-utils 입력을 SHA-256으로 검증하고, 생성 스크립트가 출력 해시도 검사합니다. 생성한 `assets/`의 아래 5개 `.bin`을 Windows GPU UNLOCK의 로컬 `assets/`(또는 `-Assets`로 지정한 디렉터리, `unlock/test-all.ps1` 기본값은 `analysis/pinned-assets`)로 복사합니다. 상위에서 생성하는 `NVIDIA-LICENSE`와 [firmware/NOTICE.md](https://github.com/Zagitta/gpu-unlock/blob/0ebdb1c6308b6a2072be5bf04513472942541956/firmware/NOTICE.md)도 확인·보관하세요. 2026-11-06 Windows 실행에서 5개 파일을 모두 생성했고 모든 출력이 [`unlock/assets.json`](../unlock/assets.json)의 크기·SHA-256과 일치했습니다. `unlock/test-all.ps1 -WithLocalFixtures`는 재생 전에 이 해시를 다시 검사합니다. 생성된 바이너리는 로컬에만 두며(`.gitignore`가 `assets/`, `*.bin`, `analysis/pinned-assets/`를 포함) 커밋하지 않습니다.
 
 로컬 `assets/` 디렉터리에 다음 5개를 준비합니다.
 

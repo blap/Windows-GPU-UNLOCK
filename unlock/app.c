@@ -1068,7 +1068,11 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE Image,EFI_SYSTEM_TABLE *St) {
   Stage="assets";status=Step(GuLoadAssets());if(EFI_ERROR(status))goto finish;
   Stage="arming";status=Step(Arm());if(EFI_ERROR(status))goto finish;
   Stage="armed-config";status=Step(ConfigCheck(FALSE));if(EFI_ERROR(status))goto finish;
-  Stage="armed-display";Gu.display_ok=DisplayCheck();status=Step(Gu.display_ok?EFI_SUCCESS:EFI_UNSUPPORTED);if(EFI_ERROR(status))goto finish;
+  /* A lost display route means the cold-state evidence no longer describes the
+     system we validated; ColdCheck clears the claim on any mismatch, so do the
+     same here instead of leaving a stale profile_verified behind. */
+  Stage="armed-display";Gu.display_ok=DisplayCheck();if(!Gu.display_ok)Gu.profile_verified=FALSE;
+  status=Step(Gu.display_ok?EFI_SUCCESS:EFI_UNSUPPORTED);if(EFI_ERROR(status))goto finish;
   Stage="armed-cold-state";status=Step(ColdCheck());if(EFI_ERROR(status))goto finish;
   if(PendingOwner.agent) {
     GU_RELEASE_OWNER current;
@@ -1091,7 +1095,8 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE Image,EFI_SYSTEM_TABLE *St) {
     status=Step(EFI_ERROR(released)?released:EFI_ERROR(refreshed)?refreshed:Gu.pci!=prior?EFI_COMPROMISED_DATA:EFI_SUCCESS);
     if(EFI_ERROR(status))goto finish;
     Stage="ownership-after-release";status=Step(GuClaimController());if(EFI_ERROR(status))goto finish;
-    Stage="display-after-release";Gu.display_ok=DisplayCheck();status=Step(Gu.display_ok?EFI_SUCCESS:EFI_UNSUPPORTED);if(EFI_ERROR(status))goto finish;
+    Stage="display-after-release";Gu.display_ok=DisplayCheck();if(!Gu.display_ok)Gu.profile_verified=FALSE;
+    status=Step(Gu.display_ok?EFI_SUCCESS:EFI_UNSUPPORTED);if(EFI_ERROR(status))goto finish;
     Stage="decode-after-release";status=Step(RestoreDecode());if(EFI_ERROR(status))goto finish;
     Stage="config-after-release";status=Step(ConfigCheck(FALSE));if(EFI_ERROR(status))goto finish;
     Stage="bar0-after-release";status=Step(BarCheck());if(EFI_ERROR(status))goto finish;

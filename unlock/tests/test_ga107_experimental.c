@@ -50,6 +50,12 @@ static void ga107_exp_setup(enum app_case mode) {
   target_has_path=TRUE;console_has_path=FALSE;two_gops=TRUE;
   test_entry_ss0=0x74747021U;test_entry_ss1=6U;
   ga107_setup_mode(0xa1,0x00050011,mode);
+  /* app_setup leaves an unsized console GOP info from APP_ZERO_INFO onward,
+     which the shared handoff modes inherit. RUN06 exposes a sized shadow of the
+     same scanout, so the GA107 gate and handoff flows must keep that topology. */
+  infos[1]=infos[0];modes[1].SizeOfInfo=sizeof(infos[1]);modes[1].Info=&infos[1];
+  modes[1].FrameBufferBase=modes[0].FrameBufferBase;
+  modes[1].FrameBufferSize=modes[0].FrameBufferSize;
   memset(&parent,0,sizeof(parent));parent.GetLocation=parent_location;parent.Pci.Read=parent_read;
   bs.HandleProtocol=ga107_exp_handle;bs.LocateDevicePath=ga107_exp_resolve;
   bs.LocateHandleBuffer=ga107_exp_locate;
@@ -187,7 +193,12 @@ int main(int argc,char **argv) {
     if(!changed_cold && !changed_display && (mode==APP_SUCCESS || mode==APP_HANDOFF || mode==APP_HANDOFF_CONFIG)) {
       CHECK(result==EFI_SUCCESS && !halted && Gu.started && Gu.quiesced && !Gu.allocations);
       CHECK(fake.gsp_starts==1 && fake.sec2_starts==1 && fake.flrs==1);
-      CHECK(registers[SS0/4]==0x88888888 && registers[SS1/4]==test_entry_ss1 && !(config[4]&4));
+      CHECK(registers[SS0/4]==0x88888888 && !(config[4]&4));
+#ifdef GU_ENTRY_LATCHED_SS1_PRESERVE
+      CHECK(registers[SS1/4]==test_entry_ss1);
+#else
+      CHECK(registers[SS1/4]==8);
+#endif
       CHECK(key_calls==1 && key_reset && prompt && !Gu.armed);
       if(mode!=APP_SUCCESS)CHECK(disconnect_calls==1 && strstr(report_text,"stage=prom-after-release status=0"));
     } else if(mode==APP_ESCAPE || mode==APP_TIMEOUT || mode==APP_HANDOFF_ESCAPE || mode==APP_HANDOFF_TIMEOUT) {

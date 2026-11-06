@@ -36,6 +36,23 @@
   five assets are present) replays twelve app/transaction modes with the real
   core and simulated firmware I/O. Without the assets the suite reports
   `PARTIAL`/`BLOCKED` and does not claim a transaction replay.
+- Round the GSP DMEM transfer to a 256-byte Falcon DMA unit: GA107's descriptor
+  says `0x980`, which the DMA engine rejects unaligned. The transfer becomes
+  `0xa00`, and a range guard rejects the run unless that span stays inside the
+  padded `image_size`. GA102's `0x800` needed no rounding.
+- Clear `profile_verified` when a display check after cold-state verification
+  (armed or post-release) fails, matching `ColdCheck`'s behavior on any
+  mismatch instead of leaving a stale verification claim.
+- Complete the first full host replay from Windows with the real RUN06 PROM and
+  the five generated 610.43.03 assets. Both `entryLatchedSs1*` policies now pass
+  `test-all.ps1 -WithLocalFixtures` (profile-lock, experimental, SHA-256 and
+  core6GB jobs) and `build.ps1` PE verification. Fixtures/tests were corrected
+  for the rounded DMEM span (`0xa00`) and the latched selector expectations
+  under the two SS1 policies, and the SHA-256 job now takes its PROM pin from
+  `port.h` instead of a hardcoded RTX 3090 hash.
+- Document Windows-native asset generation (Python 3.13 + `zstd`, no `make`) in
+  `docs/ASSETS.en.md`/`ASSETS.ko.md`; at this pin the upstream generators shell
+  out to `zstd` and do not require Python 3.14.
 - Document `ga107-dual-boot/GUIA-EXPERIMENTAL-GA107.md` (build, USB layout,
   assets, checked preconditions, risks, recovery) and update the GA107 README
   and preflight guide. The default artifact stays read-only; no hardware

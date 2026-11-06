@@ -64,13 +64,13 @@ de fonte; confie no `build-manifest.json` do seu build):
 
 | Artefato | Bytes | SHA-256 |
 |---|---:|---|
-| `RTX3050-EXPERIMENTAL-entryLatchedSs1Full.EFI` | 70.656 | `0521f087fe134707cb1ed7cbac2dc90e8b6465dc3eeab0042531c1103e059ed0` |
-| `RTX3050-EXPERIMENTAL-entryLatchedSs1Preserve.EFI` | 70.144 | `f6cae6d3582147eabd58ed46f715493cd0bb542c7b9490019bf96876719e84e9` |
+| `RTX3050-EXPERIMENTAL-entryLatchedSs1Full.EFI` | 69.120 | `845a4ea90d6b49562caaddaf85d19fc3c30441c8c97f2fb6dbd5c0b689a853f5` |
+| `RTX3050-EXPERIMENTAL-entryLatchedSs1Preserve.EFI` | 69.120 | `ce9b6aac68da05a2c00fc8745f1d781146d9cdf467117b9891bcd5a87ce1a24c` |
 
 ## 3. Rodar os testes host
 
 ```powershell
-.\test-all.ps1 -Gpu GA107-25EC -ExperimentalGA107 `
+.\test-all.ps1 -Gpu GA107-25EC -ExperimentalGA107 -WithLocalFixtures `
   -StockProfile entryLatchedSs1Full `
   -Clang '.\tools\clang-gcc.cmd' `
   -VcVars 'C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat'
@@ -78,14 +78,21 @@ de fonte; confie no `build-manifest.json` do seu build):
 
 O teste carrega por padrão `F:/GA107-PREFLIGHT/RUN06/PROM.BIN`; use `-Prom`
 para apontar outro dump. O PROM precisa ter exatamente o hash pinado, senão o
-teste falha. Sem `-WithLocalFixtures` a suíte termina em **PARTIAL** e o JSON
-registra `StockTransactions="BLOCKED: missing stock asset fixtures"` e
-`ExperimentalComplete=false`; isso é esperado nesta máquina, que não tem os
-cinco assets. Com os assets presentes, um job adicional
-(`core6GB-<perfil>`) reproduz a transação com o núcleo real e E/S simulada.
+teste falha. `-WithLocalFixtures` habilita quatro jobs: `profile-lock`,
+`ga107-experimental-<perfil>`, `sha` e `core6GB-<perfil>`; este último reproduz
+a transação com o núcleo real e E/S simulada. Os cinco assets são lidos de
+`analysis/pinned-assets` por padrão (`-Assets` para outro diretório) e
+revalidados por tamanho e SHA-256 antes do replay. Como gerá-los
+nativamente no Windows está em `docs/ASSETS.en.md`.
 
-Resultado esperado do que roda: `AllPassed=true`, `ExecutedTestsPassed=true`,
-`HardwareAccess=false`, modo `ga107-experimental-host-mocks`, arquivo
+Sem `-WithLocalFixtures` a suíte termina em **PARTIAL** e o JSON registra
+`StockTransactions="BLOCKED: missing stock asset fixtures"` e
+`ExperimentalComplete=false`.
+
+Resultado esperado do replay completo (verificado em 2026-11-06 com o PROM real
+e os cinco assets): `AllPassed=true`, `ExecutedTestsPassed=true`,
+`ExperimentalComplete=true`, `HardwareAccess=false`, modo
+`ga107-experimental-host-mocks`, arquivo
 `build/tests/ga107-experimental-<perfil>/test-results-ga107-experimental.json`.
 Isso **não** é qualificação de hardware nem autoriza afirmar sucesso do unlock.
 

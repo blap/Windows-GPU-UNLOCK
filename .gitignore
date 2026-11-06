@@ -7,6 +7,7 @@ benchmark/build-manifest.json
 benchmark/runtime-verification.json
 benchmark/packages-manifest.json
 assets/
+analysis/pinned-assets/
 usb-package/
 *.bin
 *.BIN

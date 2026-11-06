@@ -1103,10 +1103,22 @@ static int unlock_transaction_fwsec(struct unlock_transaction_work *work)
 #ifdef GU_UEFI_PORT
 	GuStarted();
 #endif
-	ret = falcon_hs(work, &gsp, 0, fw.imem_size, fw.imem_va, fw.imem_pa,
-			fw.data_off, fw.dmem_size, fw.dmem_pa, fw.pkc_off,
-			fw.engine_mask, fw.ucode_id,
-			image_dma, 0, 0, false);
+	/* GA102's dmem is 0x800, but GA107's is 0x980. Falcon DMA moves 256-byte
+	 * units only, so round the transfer up; vbios_610 padded image_size the
+	 * same way. The guard keeps the rounded span inside the copied image. */
+	{
+		u32 data_size = (fw.dmem_size + 255u) & ~255u;
+
+		if (data_size < fw.dmem_size ||
+		    (u64)fw.data_off + data_size > fw.image_size) {
+			ret = -EINVAL;
+			goto out;
+		}
+		ret = falcon_hs(work, &gsp, 0, fw.imem_size, fw.imem_va, fw.imem_pa,
+				fw.data_off, data_size, fw.dmem_pa, fw.pkc_off,
+				fw.engine_mask, fw.ucode_id,
+				image_dma, 0, 0, false);
+	}
 	if (ret)
 		goto out;
 	if (read_bar(work, 0x00001400 + 0x0e * 4, &scratch)) {
