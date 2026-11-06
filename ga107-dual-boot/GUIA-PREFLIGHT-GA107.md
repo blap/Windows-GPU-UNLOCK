@@ -167,8 +167,9 @@ tentativa de unlock ocorreu.
 | `GA107 PCI file: name=PCI.BIN bytes=... status=...` | grava BDF + identidade + 256 bytes de config de cada função | análise offline |
 | `GA107 EDID: records=... bytes=... source=active\|discovered` | EDID ativo (senão descoberto), até 4 blocos de 128–4096 bytes | painel, modos e timings reais |
 | `GA107 EDID file: name=EDID.BIN bytes=... status=...` | grava os EDIDs em `RUNnn/EDID.BIN` | análise offline |
-| `GA107 MMIO allowlist: entries=11 failed=...` | leitura dos 11 offsets fixos permitidos | estado do GFW/PROM/PMC sem varrer MMIO |
-| `GA107 MMIO file: name=MMIO.BIN bytes=192 status=...` | grava offset, valor e status de cada leitura | permite ver o que falhou |
+| `GA107 MMIO allowlist: entries=19 failed=...` | leitura dos 19 offsets fixos permitidos | estado do GFW/PROM/PMC, travas de MMU e entradas de layout sem varrer MMIO |
+| `GA107 MMIO file: name=MMIO.BIN bytes=320 status=...` | grava offset, valor e status de cada leitura | permite ver o que falhou |
+| `GA107 layout estimate: fb_mb=... vga=... vga_base=... mmu_plm=... mmu_lo=... mmu_hi=... mmu_valid=... mmu_constrain=... wpr_end=... frts=...` | aritmética de reserva do kernel (`unlock_transaction_layout`) aplicada aos valores capturados | prevê o `frts` real antes de qualquer escrita (ou diz `unavailable`) |
 | `GA107 straps: pmc_boot0=... pmc_boot1=... memory=... gsp_hwcfg2=...` | straps do PMC e config do GSP | alternativa segura aos fuses |
 | `GA107 fuses: block not probed by design ...` | declara que o bloco de fuses não foi lido | evita stall de engine sem clock |
 | `GA107 PROM sha256=...` | hash de 1 MiB da PROM em BAR+0x300000 | identifica a VBIOS sem fixar hash |
@@ -333,13 +334,17 @@ captura vazia ainda é um arquivo válido e identificável.
 | `EDID.BIN` | `GUEDID01`, u32 nº de registros, u32 reservado, N × {u32 fonte (1 ativo, 0 descoberto), u32 tamanho, u32 offset}, payloads seguidos. Até 4 EDIDs de 128–4096 bytes, cada um começando em `00 FF FF FF FF FF FF 00`. |
 | `CONFIG.BIN` | Exatamente 4096 bytes crus de config space. `valid=` no relatório diz quantos bytes foram lidos antes do primeiro erro (a leitura para ali, o resto fica zero). |
 | `PCI.BIN` | `GUPCI001`, u32 registros gravados, u32 tamanho do registro (272), depois por função: u32 segmento, u32 BDF, u32 vendor/device, u32 class/revision, 256 bytes de config. Ordem = enumeração do firmware. |
-| `MMIO.BIN` | `GUMMIO01`, u32 nº de entradas (11), u32 tamanho (192), depois por offset: u32 offset, u32 valor (0 em erro), u32 `EFI_STATUS`, u32 reservado. |
+| `MMIO.BIN` | `GUMMIO01`, u32 nº de entradas (19), u32 tamanho (320), depois por offset: u32 offset, u32 valor (0 em erro), u32 `EFI_STATUS`, u32 reservado. |
 
-Allowlist de MMIO (11 offsets de 32 bits, somente leitura): `0x0`, `0x4`
+Allowlist de MMIO (19 offsets de 32 bits, somente leitura): `0x0`, `0x4`
 (PROM/PMC boot straps), `0x110100` (Falcon CPUCTL), `0x110118` (GSP config),
 `0x118128`/`0x118234` (GFW PLM/boot), `0x1183a4` (tamanho de memória),
-`0x1fa828` (WPR2_HI), `0x823804`/`0x82381c`/`0x823820` (PLM/SS0/SS1). Nada
-fora dessa lista é lido.
+`0x1fa828` (WPR2_HI), `0x823804`/`0x82381c`/`0x823820` (PLM/SS0/SS1) — os
+mesmos onze de antes — mais os insumos de layout que o kernel lê antes de
+qualquer firmware: `0x625f04` (base do workspace VGA), `0x1fa7c4`/`0x1fa7cc`
+(PLM de WPR/config), `0x1fa7c8`/`0x1fa82c`/`0x1fa830` (trava de MMU: PLM,
+endereço baixo e alto), `0x1fa824` (WPR2_LO) e `0x823818` (FEAT readout 1,
+máscara de velocidade). Nada fora dessa lista é lido.
 
 Exclusões explícitas: bloco de fuses, PMU/clock/thermal, BAR1/BAR3, PROM além
 da janela de 1 MiB e qualquer escrita, reset, FLR, DMA ou release de driver.

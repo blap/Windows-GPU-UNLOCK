@@ -499,7 +499,12 @@ static VOID LogPromImages(const UINT8 *Prom,UINTN Size) {
 #define GU_ACPI_MAX_TABLES 64
 static const UINT32 MmioAllowlist[]={
   0x00000000U,0x00000004U,0x00110100U,0x00110118U,0x00118128U,0x00118234U,
-  0x001183a4U,0x001fa828U,0x00823804U,0x0082381cU,0x00823820U
+  0x001183a4U,0x001fa828U,0x00823804U,0x0082381cU,0x00823820U,
+  /* Layout inputs read by the kernel's unlock_transaction_layout() before any
+     firmware runs. The fuse block stays out: an unclocked fuse read can stall
+     the GPU before the report is flushed. */
+  0x00625f04U,0x001fa7c4U,0x001fa7c8U,0x001fa7ccU,0x001fa824U,0x001fa82cU,
+  0x001fa830U,0x00823818U
 };
 static UINT32 Load32(const UINT8 *P) {
   return P[0]|((UINT32)P[1]<<8)|((UINT32)P[2]<<16)|((UINT32)P[3]<<24);
@@ -769,6 +774,49 @@ static EFI_STATUS CaptureEdid(VOID) {
   GuLog("GA107 EDID file: name=EDID.BIN bytes=%u status=%#llx\n",(unsigned)size,(unsigned long long)wrote);
   return GuLogReady()?EFI_SUCCESS:EFI_DEVICE_ERROR;
 }
+/* Mirrors only the reservation arithmetic of the kernel's layout so the
+   report can be compared one-to-one with its "layout inputs" log line. A
+   missing or rejected input is reported as unavailable, never guessed. */
+static VOID LayoutEstimate(const UINT8 *file,UINTN entries) {
+  UINT32 fb=0,vga=0,plm=0,lo=0,hi=0;BOOLEAN have_fb=FALSE,have_vga=FALSE,
+    have_plm=FALSE,have_lo=FALSE,have_hi=FALSE;
+  for(UINTN i=0;i<entries;i++) {
+    const UINT8 *record=file+16+i*16;UINT32 offset=Load32(record);
+    if(Load32(record+8))continue;
+    if(offset==0x1183a4){fb=Load32(record+4);have_fb=TRUE;}
+    else if(offset==0x625f04){vga=Load32(record+4);have_vga=TRUE;}
+    else if(offset==0x1fa7c8){plm=Load32(record+4);have_plm=TRUE;}
+    else if(offset==0x1fa82c){lo=Load32(record+4);have_lo=TRUE;}
+    else if(offset==0x1fa830){hi=Load32(record+4);have_hi=TRUE;}
+  }
+  if(!have_fb || !have_vga || !have_plm || !have_lo || !have_hi ||
+     fb==~0U || vga==~0U || plm==~0U || lo==~0U || hi==~0U) {
+    GuLog("GA107 layout estimate: unavailable\n");return;
+  }
+  UINT64 usable=(UINT64)fb<<20;
+  if(usable<(256ULL<<20) || !(plm&1U)) {
+    GuLog("GA107 layout estimate: unavailable (mmu lock disabled)\n");return;
+  }
+  UINT64 vga_base=usable-(1ULL<<20);
+  if(vga&(1U<<3)) {
+    vga_base=(UINT64)(vga>>8)<<16;
+    if(vga_base<usable-(1ULL<<20))vga_base=usable-0x20000ULL;
+  }
+  if(vga_base>=usable) {
+    GuLog("GA107 layout estimate: unavailable (vga base above usable fb)\n");return;
+  }
+  UINT64 lock_lo=(UINT64)(lo>>4)<<12, lock_hi=(UINT64)(hi>>4)<<12;
+  UINT64 lock_top=lock_hi>~(UINT64)0-0xffffULL?~(UINT64)0:(lock_hi+0xffffULL)&~0xffffULL;
+  BOOLEAN valid=lock_hi>=lock_lo && (lock_top>>20)==(usable>>20);
+  UINT64 reserved=vga_base;BOOLEAN constrain=FALSE;
+  if(valid && lock_lo<reserved){reserved=lock_lo;constrain=TRUE;}
+  UINT64 wpr_end=reserved&~(0x20000ULL-1ULL);
+  UINT64 frts=wpr_end-(1ULL<<20);
+  GuLog("GA107 layout estimate: fb_mb=%#x vga=%#x vga_base=%#llx mmu_plm=%#x "
+    "mmu_lo=%#x mmu_hi=%#x mmu_valid=%u mmu_constrain=%u wpr_end=%#llx frts=%#llx\n",
+    fb,vga,(unsigned long long)vga_base,plm,lo,hi,(unsigned)valid,(unsigned)constrain,
+    (unsigned long long)wpr_end,(unsigned long long)frts);
+}
 static EFI_STATUS CaptureMmio(VOID) {
   UINTN entries=sizeof(MmioAllowlist)/sizeof(MmioAllowlist[0]),size=16+entries*16,failed=0;
   UINT8 *file=GuAlloc(size);if(!file)return EFI_OUT_OF_RESOURCES;
@@ -783,6 +831,7 @@ static EFI_STATUS CaptureMmio(VOID) {
     if(EFI_ERROR(status))failed++;
   }
   GuLog("GA107 MMIO allowlist: entries=%u failed=%u\n",(unsigned)entries,(unsigned)failed);
+  LayoutEstimate(file,entries);
   EFI_STATUS wrote=GuIoWriteFile(L"MMIO.BIN",file,size);
   GuFree(file);
   GuLog("GA107 MMIO file: name=MMIO.BIN bytes=%u status=%#llx\n",(unsigned)size,(unsigned long long)wrote);

@@ -73,6 +73,17 @@ static void ga107_setup(UINT32 revision,UINT32 msix) {
   registers[PLM/4]=0xffffff8fU;
   registers[SS0/4]=0x03000062U;
   registers[SS1/4]=6U;
+  /* Layout inputs from the kernel's own cold-state reads: VGA workspace with
+     bit 3 clear (default top-of-FB base), MMU lock whose exclusive high end is
+     the FB top and whose start is the last MiB. */
+  registers[0x625f04/4]=0x00000001U;
+  registers[0x1fa7c4/4]=0x00000030U;
+  registers[0x1fa7c8/4]=0x0045cb8fU;
+  registers[0x1fa7cc/4]=0x0000000fU;
+  registers[0x1fa824/4]=0U;
+  registers[0x1fa82c/4]=0x17ff000U;
+  registers[0x1fa830/4]=0x1800000U;
+  registers[0x823818/4]=0x0000000aU;
   memcpy((UINT8 *)registers+0x300000+0x2000,"NVGI",4);
   bs.LocateHandleBuffer=ga107_locate;
   pci.GetBarAttributes=ga107_bar;
@@ -148,16 +159,24 @@ int main(void) {
   CHECK(capture_dword(CAP_PCI,8)==1 && capture_dword(CAP_PCI,12)==272);
   CHECK(capture_dword(CAP_PCI,16)==0 && capture_dword(CAP_PCI,24)==GU_BOARD_ID);
   CHECK(capture_dword(CAP_PCI,32)==capture_dword(CAP_CONFIG,0));
-  CHECK(strstr(report_text,"GA107 MMIO allowlist: entries=11 failed=0"));
-  CHECK(strstr(report_text,"GA107 MMIO file: name=MMIO.BIN bytes=192 status=0"));
-  CHECK(capture_bytes[CAP_MMIO]==192 && !memcmp(capture_files[CAP_MMIO],"GUMMIO01",8));
-  BOOLEAN ss0=FALSE,memory=FALSE;
-  for(UINTN i=0;i<11;i++) {
+  CHECK(strstr(report_text,"GA107 MMIO allowlist: entries=19 failed=0"));
+  CHECK(strstr(report_text,"GA107 MMIO file: name=MMIO.BIN bytes=320 status=0"));
+  CHECK(capture_bytes[CAP_MMIO]==320 && !memcmp(capture_files[CAP_MMIO],"GUMMIO01",8));
+  BOOLEAN ss0=FALSE,memory=FALSE,vga=FALSE,mmu_hi=FALSE,readout=FALSE;
+  for(UINTN i=0;i<19;i++) {
     UINT32 offset=capture_dword(CAP_MMIO,16+i*16),value=capture_dword(CAP_MMIO,20+i*16);
     if(offset==0x82381c && value==0x03000062U)ss0=TRUE;
     if(offset==0x1183a4 && value==0x1800U)memory=TRUE;
+    if(offset==0x625f04 && value==0x1U)vga=TRUE;
+    if(offset==0x1fa830 && value==0x1800000U)mmu_hi=TRUE;
+    if(offset==0x823818 && value==0xaU)readout=TRUE;
   }
-  CHECK(ss0 && memory);
+  CHECK(ss0 && memory && vga && mmu_hi && readout);
+  /* Same arithmetic the kernel runs in unlock_transaction_layout: VGA base at
+     the top of usable FB, top-locked MMU at the last MiB, 128 KiB WPR end. */
+  CHECK(strstr(report_text,"GA107 layout estimate: fb_mb=0x1800 vga=0x1 vga_base=0x17ff00000 "
+    "mmu_plm=0x45cb8f mmu_lo=0x17ff000 mmu_hi=0x1800000 mmu_valid=1 mmu_constrain=0 "
+    "wpr_end=0x17ff00000 frts=0x17fe00000"));
   UINT32 probe=0;
   CHECK(!EFI_ERROR(GuRead32Optional(0x82381c,&probe)) && probe==0x03000062U);
   CHECK(EFI_ERROR(GuRead32Optional(0x1000004,&probe)));
@@ -263,23 +282,54 @@ int main(void) {
      still lists every offset and the run proceeds to the next stage. */
   ga107_setup(0xa1,0x00050011);unreadable_mmio=0x1fa828U;pci.Mem.Read=ga107_mem_read;
   CHECK(EFI_ERROR(efi_main(H(1),&st)));
-  CHECK(strstr(report_text,"GA107 MMIO allowlist: entries=11 failed=1"));
+  CHECK(strstr(report_text,"GA107 MMIO allowlist: entries=19 failed=1"));
   CHECK(strstr(report_text,"CHECK stage=full-capture status=0"));
   /* The open-ended capture tolerates the failure, but the mandatory cold
      state read faults and must refuse with EFI_DEVICE_ERROR. */
   CHECK(strstr(report_text,"CHECK stage=diagnostic-cold-state status=0x8000000000000007"));
   CHECK(strstr(report_text,"GA107 PROM sha256="));
-  CHECK(capture_bytes[CAP_MMIO]==192);
+  CHECK(capture_bytes[CAP_MMIO]==320);
   BOOLEAN recorded=FALSE,ss0_ok=FALSE;
-  for(UINTN i=0;i<11;i++) {
+  for(UINTN i=0;i<19;i++) {
     UINT32 offset=capture_dword(CAP_MMIO,16+i*16),value=capture_dword(CAP_MMIO,20+i*16),
       status=capture_dword(CAP_MMIO,24+i*16);
     if(offset==0x1fa828 && !value && status)recorded=TRUE;
     if(offset==0x82381c && value==0x03000062U)ss0_ok=TRUE;
   }
   CHECK(recorded && ss0_ok);
+  /* WPR2_HI is not a layout input, so the estimate still resolves. */
+  CHECK(strstr(report_text,"frts=0x17fe00000"));
   unreadable_mmio=0xffffffffU;
   dispose_host_fixture();
   puts("PASS GA107 records an unreadable allowlisted register without aborting the capture");
+
+  /* The MMU lock only constrains the reservation when its high end is the FB
+     top; when it starts below the VGA base it lowers wpr_end and FRTS. */
+  ga107_setup(0xa1,0x00050011);registers[0x1fa82c/4]=0x17ef000U;
+  CHECK(ga107_run()==EFI_NOT_READY);
+  CHECK(strstr(report_text,"mmu_valid=1 mmu_constrain=1 wpr_end=0x17ef00000 frts=0x17ee00000"));
+  dispose_host_fixture();
+  puts("PASS GA107 layout estimate follows a constraining top-locked MMU");
+
+  /* VGA workspace bit 3 with a zero base falls back to FB - 128 KiB, which
+     moves both wpr_end and FRTS by the same 128 KiB. */
+  ga107_setup(0xa1,0x00050011);registers[0x625f04/4]=0x00000008U;
+  registers[0x1fa830/4]=0U; /* no lock at the FB top: vga base alone decides */
+  CHECK(ga107_run()==EFI_NOT_READY);
+  CHECK(strstr(report_text,"vga_base=0x17ffe0000 mmu_plm=0x45cb8f"));
+  CHECK(strstr(report_text,"mmu_valid=0 mmu_constrain=0 wpr_end=0x17ffe0000 frts=0x17fee0000"));
+  dispose_host_fixture();
+  puts("PASS GA107 layout estimate follows the VGA workspace fallback");
+
+  /* An unreadable layout input degrades to one report line instead of a wrong
+     estimate or a failed capture. */
+  ga107_setup(0xa1,0x00050011);unreadable_mmio=0x625f04U;pci.Mem.Read=ga107_mem_read;
+  CHECK(ga107_run()==EFI_NOT_READY);
+  CHECK(strstr(report_text,"GA107 MMIO allowlist: entries=19 failed=1"));
+  CHECK(strstr(report_text,"GA107 layout estimate: unavailable"));
+  CHECK(strstr(report_text,"CHECK stage=full-capture status=0"));
+  unreadable_mmio=0xffffffffU;
+  dispose_host_fixture();
+  puts("PASS GA107 reports an unavailable layout estimate instead of guessing");
   return 0;
 }
