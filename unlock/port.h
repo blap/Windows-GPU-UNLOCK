@@ -4,12 +4,22 @@
 #include <Protocol/DevicePath.h>
 #include <stddef.h>
 
+#ifdef GU_GA107_25EC
+/* Read-only GA107 diagnostic target: RTX 3050 6GB Laptop, 10de:25ec,
+ * subsystem 17aa:3d06 (Lenovo 83KH). These are capture pins, not an unlock
+ * profile: no write-capable GA107 path exists. BAR0 is discovered at runtime
+ * because this machine's firmware does not place it at the pinned GA102 base. */
+#define GU_BOARD_ID 0x25ec10deU
+#define GU_BOARD_SUBSYSTEM 0x3d0617aaU
+#define GU_DEVICE_MEMORY_SIZE 0x1800U
+#else
 #define GU_BOARD_ID 0x220410deU
 #define GU_BOARD_SUBSYSTEM 0x145410deU
 #define GU_AMD_ID 0x164e1002U
 #define GU_AMD_SUBSYSTEM 0x88771043U
 #define GU_BAR0_BASE 0xf5000000ULL
 #define GU_DEVICE_MEMORY_SIZE 0x6000U
+#endif
 /* The default artifact is read-only. Legacy host containment tests are never
    a production enable switch; experimental firmware requires its own define. */
 #if defined(GU_HOST_WRITE_TEST) && __STDC_HOSTED__ != 1
@@ -40,6 +50,15 @@
 #define GU_PREFLIGHT_ONLY 0
 #else
 #define GU_PREFLIGHT_ONLY 1
+#endif
+#if defined(GU_GA107_25EC) && defined(GU_EXPERIMENTAL_3090)
+#error GA107 target is diagnostic-only and has no write-capable profile
+#endif
+#if defined(GU_GA107_25EC) && defined(GU_HOST_WRITE_TEST)
+#error GA107 target forbids write-test builds
+#endif
+#if defined(GU_GA107_25EC) && GU_PREFLIGHT_ONLY != 1
+#error GA107 target requires the read-only preflight path
 #endif
 #if defined(GU_ENTRY_LATCHED_SS1_PRESERVE) || defined(GU_ENTRY_LATCHED_SS1_FULL)
 #define GU_ENTRY_LATCHED 1

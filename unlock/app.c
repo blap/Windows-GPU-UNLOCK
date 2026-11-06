@@ -27,6 +27,7 @@ static VOID GopInfoLog(UINTN Index,const EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *I
   GuLog("GOP[%u] format=%u size=%ux%u stride=%u\n",(unsigned)Index,
     (unsigned)Info->PixelFormat,Info->HorizontalResolution,Info->VerticalResolution,Info->PixelsPerScanLine);
 }
+#if !defined(GU_GA107_25EC)
 static BOOLEAN ConsoleGopCheck(EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop,UINTN Index,
     EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *Output) {
   EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE *mode=Gop->Mode;
@@ -122,6 +123,57 @@ static BOOLEAN DisplayCheck(VOID) {
   GuFree(handles);GuLog("GOP result: valid=%u amd_physical=%zu\n",valid,(size_t)intel);
   return valid && intel==1 && GuLogReady();
 }
+#else
+/* This laptop's discrete GPU drives the panel while the integrated adapter is
+   reported phantom. No AMD GOP exists, so the desktop route/parent pins cannot
+   apply. GU_PREFLIGHT_ONLY already blocks every write, reset and DMA path;
+   this function only records the topology for the family capture. */
+static VOID LogGopPci(UINTN Index,EFI_DEVICE_PATH_PROTOCOL *Path) {
+  EFI_DEVICE_PATH_PROTOCOL *rest=Path;EFI_HANDLE parent=NULL;
+  EFI_PCI_IO_PROTOCOL *pci=NULL;UINT32 id=0;UINTN s=0,b=0,d=0,f=0;
+  EFI_STATUS status=EFI_UNSUPPORTED;
+  if(Path && Gu.bs->LocateDevicePath)status=Gu.bs->LocateDevicePath(&PciGuid,&rest,&parent);
+  if(!EFI_ERROR(status) && parent)status=Gu.bs->HandleProtocol(parent,&PciGuid,(VOID **)&pci);
+  if(!EFI_ERROR(status) && pci && pci->GetLocation)status=pci->GetLocation(pci,&s,&b,&d,&f);
+  if(!EFI_ERROR(status) && pci && pci->Pci.Read)status=pci->Pci.Read(pci,EfiPciIoWidthUint32,0,1,&id);
+  GuLog("GOP[%u] pci status=%#llx id=%#x bdf=%zu:%zu:%zu.%zu (panel route source)\n",
+    (unsigned)Index,(unsigned long long)status,id,(size_t)s,(size_t)b,(size_t)d,(size_t)f);
+}
+static BOOLEAN DisplayCheck(VOID) {
+  EFI_HANDLE *handles=NULL;UINTN count=0,usable=0;
+  EFI_STATUS status=Gu.bs->LocateHandleBuffer(ByProtocol,&GopGuid,NULL,&count,&handles);
+  GuLog("GOP enumeration: status=%#llx handles=%zu\n",(unsigned long long)status,(size_t)count);
+  if(EFI_ERROR(status) || !handles || !count || count>16) {
+    if(handles)GuFree(handles);
+    GuLogText("GA107 DIAGNOSTIC: no usable GOP enumeration; display topology recorded as unavailable; read-only capture continues.\n");
+    return GuLogReady();
+  }
+  for(UINTN i=0;i<count;i++) {
+    EFI_GRAPHICS_OUTPUT_PROTOCOL *gop=NULL;EFI_DEVICE_PATH_PROTOCOL *path=NULL;
+    status=Gu.bs->HandleProtocol(handles[i],&GopGuid,(VOID **)&gop);
+    if(EFI_ERROR(status) || !gop || !gop->Mode) {
+      GuLog("GOP[%u] invalid protocol/mode: status=%#llx\n",(unsigned)i,(unsigned long long)status);
+      continue;
+    }
+    EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE *mode=gop->Mode;
+    status=Gu.bs->HandleProtocol(handles[i],&PathGuid,(VOID **)&path);
+    int route=!EFI_ERROR(status) && path?GuDisplayPath(path,256):0;
+    GuLog("GOP[%u] path_status=%#llx route=%d framebuffer=%#llx bytes=%zu mode=%u max_mode=%u info_bytes=%zu console=%u\n",
+      (unsigned)i,(unsigned long long)status,route,(unsigned long long)mode->FrameBufferBase,
+      (size_t)mode->FrameBufferSize,mode->Mode,mode->MaxMode,(size_t)mode->SizeOfInfo,(unsigned)(handles[i]==Table->ConsoleOutHandle));
+    LogGopPci(i,path);
+    if(mode->Info && mode->SizeOfInfo>=sizeof(*mode->Info)) {
+      GopInfoLog(i,mode->Info);
+      if(mode->Info->HorizontalResolution && mode->Info->VerticalResolution &&
+         mode->Info->PixelsPerScanLine>=mode->Info->HorizontalResolution)usable++;
+    } else GuLog("GOP[%u] mode info unavailable; topology entry recorded only\n",(unsigned)i);
+  }
+  GuFree(handles);
+  GuLog("GA107 DIAGNOSTIC: gop_entries=%zu usable_modes=%zu; laptop display topology is recorded, not validated\n",
+    (size_t)count,(size_t)usable);
+  return GuLogReady();
+}
+#endif
 static EFI_STATUS ReadConfig(UINT32 *Config) {
   for(UINTN i=0;i<64;i++)if(EFI_ERROR(GuConfigRead(EfiPciIoWidthUint32,(UINT32)i*4,&Config[i]))) {
     GuLog("PCI config read failed: offset=%#x valid_bytes=%u; snapshot incomplete\n",(unsigned)(i*4),(unsigned)(i*4));
@@ -129,6 +181,18 @@ static EFI_STATUS ReadConfig(UINT32 *Config) {
   }
   return EFI_SUCCESS;
 }
+#ifdef GU_GA107_25EC
+static const char *PcieSpeed(UINT32 Code) {
+  switch(Code) {
+    case 1:return "2.5GT";
+    case 2:return "5GT";
+    case 3:return "8GT";
+    case 4:return "16GT";
+    case 5:return "32GT";
+    default:return "unknown";
+  }
+}
+#endif
 static EFI_STATUS ConfigCheck(BOOLEAN Save) {
   UINT32 config[64];GU_CAPS caps;UINTN segment,bus,device,function;
   EFI_STATUS status=Gu.pci->GetLocation(Gu.pci,&segment,&bus,&device,&function);
@@ -136,8 +200,26 @@ static EFI_STATUS ConfigCheck(BOOLEAN Save) {
   if(EFI_ERROR(status))return status;
   status=ReadConfig(config);if(EFI_ERROR(status))return status;
   BOOLEAN checked=GuCheckConfig(config,segment,bus,device,function,&caps);
+#ifdef GU_GA107_25EC
+  /* Capture target: revision, MSI-X layout and BAR0 base are recorded, not
+     pinned. Identity, class, decode state and capability structure remain
+     enforced by GuCheckConfig. */
+  BOOLEAN valid=checked && !(config[(caps.pcie+8)/4]&0x00200000U);
+  GuLog("GA107 identity: revision=%#x bar0=%#x msix_cap=%#x subsystem=%#x\n",
+    (unsigned)(config[2]&0xffU),(unsigned)config[0x10/4],(unsigned)caps.msix,(unsigned)config[0x2c/4]);
+  if(caps.pcie) {
+    /* Standard PCIe capability: Link Capabilities at +0x0C, Link Control at
+       +0x10 and Link Status at +0x12. Both v1 and v2 layouts keep them here. */
+    UINT32 linkCap=config[(caps.pcie+0x0c)/4],linkCtlStatus=config[(caps.pcie+0x10)/4];
+    GuLog("GA107 PCIe link: max=%s x%u current=%s x%u (cap=%#x ctl_status=%#x)\n",
+      PcieSpeed(linkCap&0xfU),(unsigned)(((linkCap>>4)&0x3fU)+1),
+      PcieSpeed(linkCtlStatus>>16&0xfU),(unsigned)(((linkCtlStatus>>20)&0x3fU)+1),
+      linkCap,linkCtlStatus);
+  } else GuLogText("GA107 PCIe link: capability missing; link state not captured\n");
+#else
   BOOLEAN valid=checked && config[2]==0x030000a1 && config[0xc8/4]==0x00050011 &&
     config[0x10/4]==GU_BAR0_BASE && !(config[(caps.pcie+8)/4]&0x00200000U);
+#endif
   BOOLEAN same=Save || !memcmp(config,InitialConfig,sizeof(config));
   if(Save || !valid || !same)ConfigLog(config);
   GuLog("target BDF=%zu:%zu:%zu.%zu checks=%u pm=%#x pcie=%#x msi=%#x msix=%#x\n",
@@ -199,6 +281,9 @@ static EFI_STATUS RestoreDecode(VOID) {
 }
 static EFI_STATUS FindTarget(VOID) {
   EFI_HANDLE *handles=NULL;UINTN count=0,found=0;
+#ifdef GU_GA107_25EC
+  UINTN displays=0;BOOLEAN intel_display=FALSE;
+#endif
   EFI_STATUS status=Gu.bs->LocateHandleBuffer(ByProtocol,&PciGuid,NULL,&count,&handles);
   GuLog("PCI enumeration: status=%#llx handles=%zu\n",(unsigned long long)status,(size_t)count);
   if(EFI_ERROR(status) || !handles || !count || count>256){if(handles)GuFree(handles);return EFI_NOT_FOUND;}
@@ -208,8 +293,27 @@ static EFI_STATUS FindTarget(VOID) {
     if(!EFI_ERROR(status) && pci)status=pci->Pci.Read(pci,EfiPciIoWidthUint32,0,1,&id);
     if(EFI_ERROR(status) || !pci){GuLog("PCI scan failed: index=%zu status=%#llx\n",(size_t)i,(unsigned long long)status);status=EFI_DEVICE_ERROR;break;}
     if(id==GU_BOARD_ID){found++;Gu.handle=handles[i];Gu.pci=pci;}
+#ifdef GU_GA107_25EC
+    /* Inventory every display controller the firmware exposes. This shows
+       whether the Intel iGPU is present at the platform level, separately
+       from what Windows reports for the disabled adapter. */
+    UINT32 cls=0;UINTN ls=0,lb=0,ld=0,lf=0;
+    EFI_STATUS classStatus=pci->Pci.Read(pci,EfiPciIoWidthUint32,8,1,&cls);
+    if(!EFI_ERROR(classStatus) && ((cls>>24)&0xffU)==3U) {
+      EFI_STATUS locationStatus=pci->GetLocation?pci->GetLocation(pci,&ls,&lb,&ld,&lf):EFI_UNSUPPORTED;
+      displays++;
+      GuLog("PCI display[%u] id=%#x class=%#x rev=%u location=%#llx bdf=%zu:%zu:%zu.%zu\n",
+        (unsigned)(displays-1),id,cls,(unsigned)(cls&0xffU),(unsigned long long)locationStatus,
+        (size_t)ls,(size_t)lb,(size_t)ld,(size_t)lf);
+      if((id&0xffffU)==0x8086U)intel_display=TRUE;
+    }
+#endif
   }
   GuFree(handles);GuLog("PCI target matches=%zu status=%#llx\n",(size_t)found,(unsigned long long)status);
+#ifdef GU_GA107_25EC
+  GuLog("GA107 iGPU: %s; display_controllers=%zu\n",
+    intel_display?"present in firmware":"absent from firmware",(size_t)displays);
+#endif
   if(EFI_ERROR(status) || found!=1)return EFI_UNSUPPORTED;
   return ConfigCheck(TRUE);
 }
@@ -222,17 +326,43 @@ static EFI_STATUS BarCheck(VOID) {
       GuLog("bar0 descriptor: type=%u granularity=%llu min=%#llx max=%#llx length=%#llx translation=%#llx\n",
         (unsigned)r->ResType,(unsigned long long)r->AddrSpaceGranularity,(unsigned long long)r->AddrRangeMin,
         (unsigned long long)r->AddrRangeMax,(unsigned long long)r->AddrLen,(unsigned long long)r->AddrTranslationOffset);
+#ifdef GU_GA107_25EC
+    /* The laptop firmware does not place BAR0 at the pinned GA102 base. Accept
+       a 32- or 64-bit, power-of-two aperture large enough for the 1 MiB PROM
+       window at +0x300000, including a full Resizable BAR mapping, and record
+       the actual placement and size for the capture. */
+    if(!r || r->Desc!=ACPI_ADDRESS_SPACE_DESCRIPTOR || r->Len!=sizeof(*r)-3 || r->ResType!=0 ||
+      !r->AddrRangeMin || r->AddrTranslationOffset ||
+      r->AddrLen<0x400000 || r->AddrLen>0x200000000ULL || (r->AddrLen&(r->AddrLen-1)) ||
+      (r->AddrSpaceGranularity!=32 && r->AddrSpaceGranularity!=64) ||
+      ((UINT8 *)(r+1))[0]!=ACPI_END_TAG_DESCRIPTOR)status=EFI_UNSUPPORTED;
+#else
     if(!r || r->Desc!=ACPI_ADDRESS_SPACE_DESCRIPTOR || r->Len!=sizeof(*r)-3 || r->ResType!=0 ||
       r->AddrRangeMin!=GU_BAR0_BASE || r->AddrLen!=0x1000000 || r->AddrTranslationOffset ||
       /* UEFI describes an inclusive end; pinned EDK2 PciBusDxe instead returns
          PciBar.Alignment. Both representations describe this exact 16 MiB BAR. */
       (r->AddrRangeMax!=0xf5ffffff && r->AddrRangeMax!=0x00ffffff) ||
       r->AddrSpaceGranularity!=32 || ((UINT8 *)(r+1))[0]!=ACPI_END_TAG_DESCRIPTOR)status=EFI_UNSUPPORTED;
+#endif
     else {
       UINT8 *raw=(UINT8 *)r,sum=0;
       for(UINTN i=0;i<sizeof(*r)+2;i++)sum=(UINT8)(sum+raw[i]);
       if(raw[sizeof(*r)+1] && sum)status=EFI_COMPROMISED_DATA;
-      else {Gu.bar_base=r->AddrRangeMin;Gu.bar_size=r->AddrLen;}
+      else {
+        Gu.bar_base=r->AddrRangeMin;Gu.bar_size=r->AddrLen;
+#ifdef GU_GA107_25EC
+        GuLog("GA107 BAR0: base=%#llx size=%#llx max=%#llx gran=%llu (runtime placement, not pinned)\n",
+          (unsigned long long)r->AddrRangeMin,(unsigned long long)r->AddrLen,
+          (unsigned long long)r->AddrRangeMax,(unsigned long long)r->AddrSpaceGranularity);
+        /* Derived ReBAR indication: a full or large VRAM aperture needs a
+           resizable BAR. The extended capability itself is not read here. */
+        UINT64 vram=(UINT64)GU_DEVICE_MEMORY_SIZE<<20;
+        const char *rebar=r->AddrLen>=vram?"full":(r->AddrLen>=0x10000000ULL?"partial":"off");
+        GuLog("GA107 ReBAR: bar0=%#llx vram=%#llx above_4g=%u state=%s (derived from BAR0 aperture)\n",
+          (unsigned long long)r->AddrLen,(unsigned long long)vram,
+          (unsigned)(r->AddrRangeMin+r->AddrLen>0x100000000ULL),rebar);
+#endif
+      }
     }
   }
   if(r)GuFree(r);return status;
@@ -248,6 +378,17 @@ static EFI_STATUS ColdCheck(VOID) {
   UINT32 memory=GuRead32(0x1183a4);
 #if !defined(GU_EXPERIMENTAL_3090)
   GuLog("DIAGNOSTIC PREFLIGHT ONLY: chip baseline=UNKNOWN SS0 baseline=UNKNOWN memory=%#x expected=%#x; cannot arm; no GPU writes/reset/DMA/driver release\n",memory,GU_DEVICE_MEMORY_SIZE);
+#ifdef GU_GA107_25EC
+  GuLog("GA107 cold expected: chip=0xb77000a1 (family revision, runtime authoritative) memory=0x1800 subsystem=%#x\n",GU_BOARD_SUBSYSTEM);
+  GuLog("GA107 CAPTURE chip=%#x memory=%#x ss0=%#x ss1=%#x plm=%#x gfw=%#x/%#x/%#x wpr2_hi=%#x\n",
+    chip,memory,ss0,ss1,plm,s.plm,s.boot,s.cpuctl,hi);
+  /* PMC BOOT_0/1 and the GSP Falcon config block are already powered and read
+     by the capture above. The fuse block is deliberately not probed: an
+     unclocked fuse read can stall the GPU before any report is flushed. */
+  GuLog("GA107 straps: pmc_boot0=%#x pmc_boot1=%#x memory=%#x gsp_hwcfg2=%#x\n",
+    chip,GuRead32(4),memory,GuRead32(0x110118));
+  GuLogText("GA107 fuses: block not probed by design; straps, selectors, GFW state and PROM hash are the safe capture set.\n");
+#endif
   return Gu.fault?EFI_DEVICE_ERROR:EFI_NOT_READY;
 #else
 #ifdef GU_ENTRY_LATCHED
@@ -300,13 +441,29 @@ static EFI_STATUS ColdCheck(VOID) {
   return EFI_SUCCESS;
 #endif
 }
+#ifdef GU_GA107_25EC
+static VOID LogSha256(const UINT8 Digest[32]) {
+  static const char hex[]="0123456789abcdef";char text[65];
+  for(UINTN i=0;i<32;i++){text[i*2]=hex[Digest[i]>>4];text[i*2+1]=hex[Digest[i]&15];}
+  text[64]=0;GuLog("GA107 PROM sha256=%s\n",text);
+}
+#endif
 static EFI_STATUS PromCheck(VOID) {
   Gu.prom_verified=FALSE;
   Gu.profile_verified=FALSE;
   VOID *prom=GuAlloc(1048576);if(!prom)return EFI_OUT_OF_RESOURCES;
   GuCopyFromIo(prom,(VOID *)(UINTN)(Gu.bar_base+0x300000),1048576);
+#ifdef GU_GA107_25EC
+  UINT8 digest[32];
+  if(Gu.fault){GuFree(prom);GuLogText("GA107 PROM read failed; cold capture cannot be trusted.\n");return EFI_DEVICE_ERROR;}
+  GuSha256(prom,1048576,digest);GuFree(prom);
+  LogSha256(digest);
+  GuLogText("GA107 PROM pinned=0: no reviewed GA107 hash; capture only, write paths remain blocked.\n");
+  return GuLogReady()?EFI_SUCCESS:EFI_DEVICE_ERROR;
+#else
   BOOLEAN good=!Gu.fault && GuHashMatches(prom,1048576,"8ea297373e9e5d3600ff41ad9fae88f2d14c98c017d100669f7333981da673b4");
   GuFree(prom);Gu.prom_verified=good;GuLog("live PROM hash matched=%u\n",(unsigned)good);return good?EFI_SUCCESS:EFI_CRC_ERROR;
+#endif
 }
 static EFI_STATUS Arm(VOID) {
 #if !defined(GU_EXPERIMENTAL_3090)
@@ -363,10 +520,21 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE Image,EFI_SYSTEM_TABLE *St) {
 #if defined(GU_EXPERIMENTAL_3090)
   GuLog("BUILD MODE: EXPERIMENTAL MANUAL UNLOCK; compile-time profile=%s. The shared I/O preflight banner above is superseded: exact-card checks and manual U can authorize one stock transaction.\n",GU_STOCK_PROFILE_NAME);
 #endif
+#ifdef GU_GA107_25EC
+  GuLog("BUILD MODE: GA107 DIAGNOSTIC PREFLIGHT (read-only); target 10de:25ec subsystem=%#x; no writes, reset, DMA or driver release.\n",GU_BOARD_SUBSYSTEM);
+#endif
   UINT8 secure=0xff;UINTN bytes=1;
   Stage="secure-boot";
   status=St->RuntimeServices->GetVariable(L"SecureBoot",&GlobalGuid,NULL,&bytes,&secure);
+#ifdef GU_GA107_25EC
+  /* This capture never writes, so the firmware security state is recorded for
+     the future Windows handoff design instead of gating the diagnostic run. */
+  GuLog("GA107 SecureBoot query: status=%#llx value=%u bytes=%zu (recorded, not enforced)\n",
+    (unsigned long long)status,(unsigned)secure,(size_t)bytes);
+  status=GuLogReady()?EFI_SUCCESS:EFI_DEVICE_ERROR;
+#else
   if(EFI_ERROR(status) || bytes!=1 || secure){status=EFI_SECURITY_VIOLATION;goto finish;}
+#endif
   status=Step(status);if(EFI_ERROR(status))goto finish;
   Stage="watchdog";status=Step(Gu.bs->SetWatchdogTimer(0,0,0,NULL));if(EFI_ERROR(status))goto finish;
   Stage="target";status=Step(FindTarget());if(EFI_ERROR(status))goto finish;
@@ -458,6 +626,10 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE Image,EFI_SYSTEM_TABLE *St) {
   }
   GuReleaseAssets();
   if(!EFI_ERROR(status))GuConsole("UEFI transaction completed and cleaned up. Returning to firmware; Windows validation is pending.\n");
+#ifdef GU_GA107_25EC
+  else GuConsole("GA107 read-only diagnostic finished; no writes were attempted. Returning to firmware.\n");
+#else
   else GuConsole("Attempt cancelled or rejected. Returning without another attempt.\n");
+#endif
   return status;
 }

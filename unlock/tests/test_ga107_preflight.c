@@ -1,0 +1,150 @@
+/* Real app + core on synthetic GA107 (10de:25ec) capture registers.
+   Proves the diagnostic target never writes, never pins GA102 identities and
+   records the fields a future family profile needs. */
+#define GU_PREFLIGHT_FIXTURE
+#include "test_app.c"
+#undef main
+#if GU_PREFLIGHT_ONLY != 1
+#error GA107 test requires the read-only preflight path
+#endif
+
+static UINT64 ga107_bar_base=0x90000000ULL;
+static UINT64 ga107_bar_len=0x1000000ULL;
+static UINT64 ga107_bar_granularity=32;
+
+static EFI_STATUS EFIAPI ga107_bar(EFI_PCI_IO_PROTOCOL *p,UINT8 b,UINT64 *s,VOID **out) {
+  EFI_STATUS status=bar_info(p,b,s,out);
+  EFI_ACPI_ADDRESS_SPACE_DESCRIPTOR *r=*out;
+  r->AddrRangeMin=ga107_bar_base;
+  r->AddrLen=ga107_bar_len;
+  r->AddrRangeMax=ga107_bar_base+ga107_bar_len-1;
+  r->AddrSpaceGranularity=ga107_bar_granularity;
+  return status;
+}
+static EFI_STATUS EFIAPI ga107_locate(EFI_LOCATE_SEARCH_TYPE t,EFI_GUID *g,VOID *key,UINTN *n,EFI_HANDLE **h) {
+  if(!guid(g,&gg))return locate(t,g,key,n,h);
+  *n=1;CHECK(!EFI_ERROR(allocate_pool(EfiLoaderData,sizeof(**h),(VOID **)h)));(*h)[0]=H(5);
+  return EFI_SUCCESS;
+}
+/* Synthetic GA107 config space: identity, PM/MSI/PCIe/MSI-X chain, BAR0 and
+   ROM decode off. Revision and the MSI-X capability value are parameters so
+   the test can show they are recorded rather than pinned. */
+static void ga107_config(UINT32 revision,UINT32 msix) {
+  memset(config,0,sizeof(config));
+  UINT32 identity=GU_BOARD_ID,subsystem=GU_BOARD_SUBSYSTEM;
+  memcpy(config,&identity,4);memcpy(config+0x2c,&subsystem,4);
+  *(UINT32 *)(config+4)=0x00100003;
+  *(UINT32 *)(config+8)=0x03000000U|revision;
+  *(UINT32 *)(config+12)=0x00800010;
+  *(UINT32 *)(config+0x10)=0x84000000;
+  *(UINT32 *)(config+0x14)=0x0000000c;
+  *(UINT32 *)(config+0x18)=0x00000060;
+  *(UINT32 *)(config+0x1c)=0x0000000c;
+  *(UINT32 *)(config+0x20)=0x00000064;
+  *(UINT32 *)(config+0x24)=0x00005001;
+  *(UINT32 *)(config+0x30)=0x85000000;config[0x34]=0x60;config[0x3c]=0xff;
+  *(UINT32 *)(config+0x60)=0x48036801;
+  *(UINT32 *)(config+0x68)=0x00807805;
+  *(UINT32 *)(config+0x78)=0x0012c810;
+  *(UINT32 *)(config+0x7c)=0x112c8de1;
+  *(UINT32 *)(config+0x80)=0x00092930;
+  /* Link Capabilities: 16 GT/s, x8. Link Status: 16 GT/s, x8. PCIe 4.0 x8 is
+     the expected laptop dGPU link, but the capture accepts any value. */
+  *(UINT32 *)(config+0x84)=0x00000074;
+  *(UINT32 *)(config+0x88)=0x00740000;
+  *(UINT32 *)(config+0xc8)=msix;
+}
+static void ga107_setup(UINT32 revision,UINT32 msix) {
+  app_setup(APP_SUCCESS);
+  ga107_config(revision,msix);
+  registers[0]=0xb77000a1U;
+  registers[0x1183a4/4]=0x1800U;
+  registers[PLM/4]=0xffffff8fU;
+  registers[SS0/4]=0x03000062U;
+  registers[SS1/4]=6U;
+  bs.LocateHandleBuffer=ga107_locate;
+  pci.GetBarAttributes=ga107_bar;
+  infos[0].HorizontalResolution=infos[0].PixelsPerScanLine=1920;
+  infos[0].VerticalResolution=1080;
+}
+static EFI_STATUS ga107_run(void) {
+  EFI_STATUS result=efi_main(H(1),&st);
+  CHECK(!Gu.armed && !Gu.owned && !Gu.started && !Gu.allocations && !Gu.fault);
+  CHECK(!fake.mmio_writes && !fake.pci_writes && !fake.flrs && !fake.maps);
+  CHECK(!fake.master_enables && !fake.master_disables && !disconnect_calls && !exclusive_calls);
+  CHECK(!key_calls && !attribute_enables && !prompt && !halted);
+  CHECK(!Gu.profile_verified && !Gu.prom_verified);
+  return result;
+}
+int main(void) {
+  ga107_setup(0xa1,0x00050011);CHECK(ga107_run()==EFI_NOT_READY);
+  CHECK(strstr(report_text,"BUILD MODE: GA107 DIAGNOSTIC PREFLIGHT"));
+  CHECK(strstr(report_text,"GA107 identity: revision=0xa1"));
+  CHECK(strstr(report_text,"base=0x90000000 size=0x1000000"));
+  CHECK(strstr(report_text,"GA107 PROM sha256="));
+  CHECK(strstr(report_text,"GA107 PROM pinned=0"));
+  CHECK(strstr(report_text,"GA107 CAPTURE chip=0xb77000a1 memory=0x1800"));
+  CHECK(strstr(report_text,"GA107 SecureBoot query:"));
+  CHECK(strstr(report_text,"baseline=UNKNOWN") && strstr(report_text,"GA107 cold expected"));
+  CHECK(strstr(report_text,"GA107 DIAGNOSTIC: gop_entries=1"));
+  CHECK(strstr(report_text,"GA107 PCIe link: max=16GT x8 current=16GT x8"));
+  CHECK(strstr(report_text,"GA107 ReBAR:") && strstr(report_text,"state=off (derived"));
+  CHECK(strstr(report_text,"GA107 straps: pmc_boot0=0xb77000a1"));
+  CHECK(strstr(report_text,"GA107 fuses: block not probed"));
+  CHECK(strstr(report_text,"PCI display[0]") && strstr(report_text,"GA107 iGPU: absent"));
+  CHECK(strstr(report_text,"GOP[0] pci status="));
+  dispose_host_fixture();
+  puts("PASS GA107 capture: unpinned identity/BAR/PROM recorded; no writes, DMA, reset or ownership");
+
+  ga107_setup(0xb1,0x00070011);CHECK(ga107_run()==EFI_NOT_READY);
+  CHECK(strstr(report_text,"GA107 identity: revision=0xb1"));
+  CHECK(strstr(report_text,"GA107 PROM sha256="));
+  dispose_host_fixture();
+  puts("PASS GA107 accepts a different revision and MSI-X vector count");
+
+  ga107_bar_base=0x91000000ULL;ga107_bar_len=0x2000000ULL;
+  ga107_setup(0xa1,0x00050011);CHECK(ga107_run()==EFI_NOT_READY);
+  CHECK(strstr(report_text,"base=0x91000000 size=0x2000000"));
+  ga107_bar_base=0x90000000ULL;ga107_bar_len=0x1000000ULL;
+  dispose_host_fixture();
+  puts("PASS GA107 BAR0 placement and size are discovered rather than pinned");
+
+  /* A full Resizable BAR mapping places the whole 6 GiB VRAM aperture above
+     4 GiB with 64-bit granularity. The capture must record it and still read
+     only the 1 MiB PROM window, never assuming the pinned GA102 base. */
+  ga107_bar_base=0x200000000ULL;ga107_bar_len=0x200000000ULL;ga107_bar_granularity=64;
+  ga107_setup(0xa1,0x00050011);CHECK(ga107_run()==EFI_NOT_READY);
+  CHECK(strstr(report_text,"base=0x200000000 size=0x200000000") &&
+    strstr(report_text,"gran=64"));
+  CHECK(strstr(report_text,"GA107 ReBAR:") && strstr(report_text,"state=full"));
+  CHECK(strstr(report_text,"above_4g=1"));
+  ga107_bar_base=0x90000000ULL;ga107_bar_len=0x1000000ULL;ga107_bar_granularity=32;
+  dispose_host_fixture();
+  puts("PASS GA107 records a full Resizable BAR aperture above 4 GiB");
+
+  ga107_setup(0xa1,0x00050011);
+  UINT32 wrong=0x250410deU;memcpy(config,&wrong,4);
+  CHECK(EFI_ERROR(ga107_run()));
+  CHECK(!strstr(report_text,"GA107 BAR0:") && !strstr(report_text,"GA107 PROM sha256="));
+  CHECK(strstr(report_text,"GA107 CAPTURE")==NULL);
+  dispose_host_fixture();
+  puts("PASS GA107 rejects a different device before any BAR or PROM read");
+
+  ga107_setup(0xa1,0x00050011);
+  UINT32 other=0x10de1454U;memcpy(config+0x2c,&other,4);
+  CHECK(EFI_ERROR(ga107_run()));
+  CHECK(!strstr(report_text,"GA107 BAR0:") && !strstr(report_text,"GA107 PROM sha256="));
+  dispose_host_fixture();
+  puts("PASS GA107 rejects a different subsystem before any BAR or PROM read");
+
+  ga107_setup(0xa1,0x00000000U);CHECK(EFI_ERROR(ga107_run()));
+  CHECK(!strstr(report_text,"GA107 BAR0:") && !strstr(report_text,"GA107 PROM sha256="));
+  dispose_host_fixture();
+  puts("PASS GA107 still requires the PCI capability chain to be structurally valid");
+
+  ga107_bar_len=4096;ga107_setup(0xa1,0x00050011);CHECK(EFI_ERROR(ga107_run()));
+  CHECK(!strstr(report_text,"GA107 BAR0:") && !strstr(report_text,"GA107 PROM sha256="));
+  ga107_bar_len=0x1000000;dispose_host_fixture();
+  puts("PASS GA107 rejects an aperture too small for the PROM window without reading it");
+  return 0;
+}

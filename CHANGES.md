@@ -1,5 +1,30 @@
 # Changes
 
+## Unreleased — GA107 `10de:25ec` read-only diagnostic target
+
+- Add `GU_GA107_25EC`, a compile-time target for the RTX 3050 6GB Laptop
+  identity (`10de:25ec`, subsystem `17aa:3d06`, 6 GiB). It selects the existing
+  `GU_PREFLIGHT_ONLY` path and has no write-capable profile: experimental GPU
+  defines, host write tests, `-ExperimentalUnlock` and stock profiles are
+  rejected at compile time and by both build scripts.
+- Record instead of pin GA107 PCI revision, BAR0 placement/size, PROM SHA-256,
+  selectors, PLM, chip revision, memory size and display topology. Identity,
+  class, decode state, capability structure and PROM window bounds remain
+  checked; unknown PROM hashes stay unverified.
+- Do not enforce Secure Boot on this target; query and log the variable so the
+  report carries the boot state.
+- Add `tests/test_ga107_preflight.c` (synthetic GA107 config, BAR and GOP) to
+  the host mocks and to `test-all.ps1 -Gpu GA107-25EC`. It asserts zero MMIO
+  and config writes, DMA, FLR, ownership, arming and prompts.
+- `build.ps1 -Gpu GA107-25EC` emits `build/ga107/RTX3050-6GB-LAPTOP-PREFLIGHT.EFI`
+  with manifest mode `ga107-diagnostic-preflight-only` and no pinned PROM hash.
+- Extend the GA107 capture without adding any write, reset, DMA or ownership:
+  PCIe Link Cap/Status (speed and width), BAR0 granularity and a ReBAR state
+  derived from the aperture size vs. VRAM, a full display-controller inventory
+  with iGPU presence, the PCI parent BDF of each GOP (panel route source) and
+  PMC/GSP straps. The fuse block is deliberately not probed (an unclocked fuse
+  read can stall the GPU before the report is flushed); the report states this.
+
 ## Unreleased — preserve captured state in host qualification fixtures
 
 - Initialize the app mock's PCI attributes from its captured command, including

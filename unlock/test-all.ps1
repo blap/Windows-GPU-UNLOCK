@@ -7,6 +7,7 @@ param(
  [string]$Assets=(Join-Path $PSScriptRoot '../analysis/pinned-assets'),
  [string]$Clang='clang',
  [string]$VcVars='C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Auxiliary/Build/vcvars64.bat',
+ [ValidateSet('RTX3090','GA107-25EC')][string]$Gpu='RTX3090',
  [switch]$ExperimentalUnlock,
  [ValidateSet('original03100062','observed03000062','entryLatchedSs1Preserve','entryLatchedSs1Full')][string]$StockProfile
 )
@@ -14,9 +15,11 @@ $ErrorActionPreference='Stop'
 Push-Location -LiteralPath $PSScriptRoot
 try {
  if(!(Test-Path -LiteralPath $PSScriptRoot)){throw 'Missing output parent'}
+ if($Gpu -eq 'GA107-25EC' -and ($ExperimentalUnlock -or $WithLocalFixtures)){throw 'GA107-25EC is diagnostic-only: no experimental or local write fixtures'}
  if($ExperimentalUnlock -and !$PSBoundParameters.ContainsKey('StockProfile')){throw '-StockProfile is required with -ExperimentalUnlock'}
  if(!$ExperimentalUnlock -and $PSBoundParameters.ContainsKey('StockProfile')){throw '-StockProfile is only valid with -ExperimentalUnlock'}
- $selection=if($ExperimentalUnlock){$StockProfile}else{'default'}
+ $ga107=$Gpu -eq 'GA107-25EC'
+ $selection=if($ga107){'ga107'}elseif($ExperimentalUnlock){$StockProfile}else{'default'}
  $out="build/tests/$selection"
  New-Item -ItemType Directory -Path $out -Force | Out-Null
  $profiles=if($ExperimentalUnlock){@($StockProfile)}else{@('original03100062','observed03000062','entryLatchedSs1Preserve','entryLatchedSs1Full')}
@@ -30,7 +33,7 @@ try {
  foreach($line in $environment){if($line -match '^([^=]+)=(.*)$'){[Environment]::SetEnvironmentVariable($matches[1],$matches[2],'Process')}}
  $flags=@('-std=c11','-O1','-Wall','-Wextra','-Werror','-Wno-unused-parameter','-Wno-unused-function','-D_CRT_SECURE_NO_WARNINGS','-Icompat','-I../deps/edk2/MdePkg/Include','-I../deps/edk2/MdePkg/Include/X64')
  $core=@('port.c','compat.c','vendor/unlock_610.c','vendor/prep_610.c','vendor/layout_610.c','vendor/vbios_610.c','vendor/gfw_eval.c')
- $defs=@('-D__KERNEL__','-DGU_UEFI_PORT','-DGU_TARGET_PCI_ID=0x220410deU')
+ $defs=@('-D__KERNEL__','-DGU_UEFI_PORT',$(if($ga107){'-DGU_TARGET_PCI_ID=0x25ec10deU'}else{'-DGU_TARGET_PCI_ID=0x220410deU'}))
  & $Clang @flags -fno-builtin -Dmemcpy=GuTestMemcpy -Dmemset=GuTestMemset -Dmemchr=GuTestMemchr -Dmemcmp=GuTestMemcmp -Dstrcmp=GuTestStrcmp -Dstrlen=GuTestStrlen -c runtime.c -o "$out/runtime-host.obj"
  if($LASTEXITCODE -ne 0){throw 'Runtime host compile failed'}
  $jobs=@(
@@ -41,9 +44,16 @@ try {
   @{Name='master-attributes';Sources=@('tests/test_master_attributes.c')+$core;Defines=$defs+@('-DGU_HOST_WRITE_TEST');Args=@()},
   @{Name='runtime';Sources=@('tests/test_runtime.c','format.c',"$out/runtime-host.obj");Defines=@('-fno-builtin');Args=@()}
  )
- foreach($profile in $profiles) {
-  $profileDefs=@('-DGU_EXPERIMENTAL_3090',(ProfileDefine $profile))
-  $jobs+=@{Name="profile-lock-$profile";Sources=@('tests/test_profile_lock.c','port.c');Defines=$profileDefs;Args=@()}
+ if($ga107){
+  $jobs=@(
+   @{Name='ga107-preflight';Sources=@('tests/test_ga107_preflight.c','app.c','app_io.c','ownership.c','format.c','sha256.c','checks.c')+$core;Defines=$defs+@('-DGU_GA107_25EC');Args=@()}
+  )
+ }
+ if(!$ga107){
+  foreach($profile in $profiles) {
+   $profileDefs=@('-DGU_EXPERIMENTAL_3090',(ProfileDefine $profile))
+   $jobs+=@{Name="profile-lock-$profile";Sources=@('tests/test_profile_lock.c','port.c');Defines=$profileDefs;Args=@()}
+  }
  }
   if($WithLocalFixtures) {
    $jobs+=@{Name='sha';Sources=@('tests/test_sha256.c','sha256.c');Defines=@();Args=@($Prom)}
@@ -65,8 +75,10 @@ try {
    }
  }
   $results=@()
-  & python tests/test_stock_selection.py $Clang
-  if($LASTEXITCODE -ne 0){throw 'Stock selection negative tests failed'}
+  if(!$ga107) {
+   & python tests/test_stock_selection.py $Clang
+   if($LASTEXITCODE -ne 0){throw 'Stock selection negative tests failed'}
+  }
  foreach($job in $jobs) {
   $exe="$out/$($job.Name)-tests.exe"
   & $Clang @flags @($job.Defines) @($job.Sources) -o $exe
@@ -75,14 +87,16 @@ try {
   $code=$LASTEXITCODE;$results+=[ordered]@{Name=$job.Name;ExitCode=$code}
   if($code -ne 0){throw "Test failed: $($job.Name)"}
  }
- $peBase=if($ExperimentalUnlock){"build/experimental/$StockProfile/RTX3090-EXPERIMENTAL-$StockProfile"}else{'build/RTX3090-PREFLIGHT'}
+ $peBase=if($ga107){'build/ga107/RTX3050-6GB-LAPTOP-PREFLIGHT'}elseif($ExperimentalUnlock){"build/experimental/$StockProfile/RTX3090-EXPERIMENTAL-$StockProfile"}else{'build/RTX3090-PREFLIGHT'}
  & python tests/test_pe.py "$peBase.EFI" "$peBase.map"
  if($LASTEXITCODE -ne 0){throw 'PE tests failed'}
   $stockComplete=([bool]$WithLocalFixtures -and [bool]$haveAssets)
-  $resultPath=if($WithLocalFixtures){"$out/test-results-local.json"}else{"$out/test-results.json"}
-  [ordered]@{AllPassed=(!$WithLocalFixtures -or $stockComplete);ExecutedTestsPassed=$true;ExperimentalComplete=$stockComplete;HardwareAccess=$false;Mode='preflight-and-experimental-host-mocks';Results=$results;
-   StockProfile=$(if($ExperimentalUnlock){$StockProfile}else{$null});TestedProfiles=$profiles;StockTransactions=$(if($haveAssets){'Actual PROM + verified stock assets, EFI mocked; selected SS0 simulated'}else{'BLOCKED: missing stock asset fixtures'});WithLocalFixtures=[bool]$WithLocalFixtures
-  } | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 -LiteralPath $resultPath
+  $resultPath=if($ga107){"$out/test-results-ga107.json"}elseif($WithLocalFixtures){"$out/test-results-local.json"}else{"$out/test-results.json"}
+  $summary=[ordered]@{AllPassed=$(if($ga107){$true}else{(!$WithLocalFixtures -or $stockComplete)});ExecutedTestsPassed=$true;ExperimentalComplete=$stockComplete;HardwareAccess=$false;Mode=$(if($ga107){'ga107-diagnostic-preflight-host-mocks'}else{'preflight-and-experimental-host-mocks'});Results=$results;
+   StockProfile=$(if($ExperimentalUnlock){$StockProfile}else{$null});TestedProfiles=$profiles;StockTransactions=$(if($ga107){'N/A: GA107 diagnostic target performs no transactions'}elseif($haveAssets){'Actual PROM + verified stock assets, EFI mocked; selected SS0 simulated'}else{'BLOCKED: missing stock asset fixtures'});WithLocalFixtures=[bool]$WithLocalFixtures;Gpu=$Gpu
+  }
+  if($ga107){$summary.TestedProfiles=@()}
+  $summary | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 -LiteralPath $resultPath
   "All $($jobs.Count) host mock groups and PE tests passed; hardware untested."
   if($WithLocalFixtures -and !$stockComplete) {
    Write-Warning "PARTIAL: stock transaction fixtures are missing. Experimental build is not fully verified; see $resultPath."

@@ -1,0 +1,210 @@
+# GA107 — boot do diagnóstico e leitura do REPORT.TXT
+
+Guia operacional para rodar `RTX3050-6GB-LAPTOP-PREFLIGHT.EFI` numa
+**RTX 3050 6GB Laptop (GA107, `10de:25ec`)** e devolver o relatório.
+
+O app é **somente leitura**: não escreve em MMIO/config, não faz DMA, reset,
+FLR nem libera o driver. Ele grava **um único arquivo**, `REPORT.TXT`, no
+próprio pendrive, e devolve o controle ao firmware.
+
+> O binário não é assinado. Com Secure Boot ligado o firmware recusa
+> executá-lo — não há como contornar isso a partir do app. Ou você desliga o
+> Secure Boot temporariamente, ou faz enroll do hash do `.EFI` nas chaves do
+> firmware (opcional, mais trabalhoso). O app apenas registra o estado do
+> Secure Boot no relatório.
+
+## 1. Antes de sair do Windows
+
+### 1.1 Confirme o binário
+
+```powershell
+Get-FileHash 'C:\Users\bruno\Desktop\unlockGPU\unlock\build\ga107\RTX3050-6GB-LAPTOP-PREFLIGHT.EFI' -Algorithm SHA256
+```
+
+Esperado: `58B09B70E1BCF1C316111E05D7CB36D9684B33BA5AAA06A92273D153C3A51961`
+(57.856 bytes). Se o hash não bater, recompile com `build.ps1 -Gpu GA107-25EC`
+antes de continuar.
+
+### 1.2 BitLocker
+
+Se o BitLocker estiver ativo, **guarde a recovery key** e suspenda a proteção
+antes de mexer no Secure Boot:
+
+```powershell
+manage-bde -status C:
+manage-bde -protectors -get C:        # anote/salve a recovery key fora do PC
+manage-bde -protectors -disable C: -rebootcount 2
+```
+
+`-rebootcount 2` cobre o boot no pendrive e o retorno ao Windows. Depois da
+coleta, reative:
+
+```powershell
+manage-bde -protectors -enable C:
+```
+
+Sem isso, o próximo boot do Windows pode pedir a recovery key.
+
+### 1.3 Estado frio
+
+O alvo é capturar o estado de cold boot (mesmo cenário do unlock no Linux):
+
+```powershell
+shutdown /s /f /t 0
+```
+
+Desligue, **tire o carregador**, segure o botão power por ~30 s e só então
+conecte o pendrive e ligue. Desligar com `shutdown /s` (e não "Reiniciar")
+evita herdar o estado quente.
+
+## 2. Preparar o pendrive
+
+O app exige **FAT32** e um volume **USB** (se o `.EFI` estiver no disco
+interno, ele recusa e não gera relatório). A pasta `\GA107-PREFLIGHT` precisa
+**existir antes do boot** — o app não a cria.
+
+Layout final:
+
+```
+X:\
+├─ EFI\
+│  └─ BOOT\
+│     └─ BOOTX64.EFI          <- copie o RTX3050-6GB-LAPTOP-PREFLIGHT.EFI
+└─ GA107-PREFLIGHT\           <- pasta vazia (obrigatória)
+```
+
+Passos:
+
+1. Formate o pendrive em FAT32. No Explorer o limite é 32 GB; para pendrives
+   maiores use `format X: /FS:FAT32 /Q` (admin) ou o Rufus com "FAT32".
+2. Crie `X:\EFI\BOOT\` e copie o `.EFI` como `BOOTX64.EFI`.
+3. Crie `X:\GA107-PREFLIGHT\` vazia.
+4. Opcional, para rastreabilidade: copie também
+   `build-manifest.json`, `pe-verification.json` e o `.map` para
+   `X:\GA107-PREFLIGHT\BUILD\`. Arquivos extras não atrapalham.
+
+Cada execução cria `\GA107-PREFLIGHT\RUN00`, `RUN01`, ... até `RUN99`.
+Pode rodar várias vezes no mesmo pendrive; não precisa apagar entre as runs.
+
+## 3. Desligar o Secure Boot (temporariamente)
+
+1. `shutdown /s /f /t 0`, ligue e entre na BIOS com **F2**.
+2. `Security` → `Secure Boot` → `Disabled`.
+3. Se existir `Fast Boot`, desative também; confirme que `USB Boot` está
+   habilitado.
+4. `F10` → salvar e sair.
+5. Ligue e abra o menu de boot com **F12**; escolha a entrada **UEFI** do
+   pendrive (nome do pendrive ou "EFI USB Device"/"LinhaPUX"). Não escolha
+   entrada Legacy/CSM.
+
+## 4. Executar
+
+1. O app abre no console de texto do firmware, cria `RUNnn\REPORT.TXT` e
+   escreve linha a linha (com flush a cada linha).
+2. A última mensagem esperada é:
+   `GA107 read-only diagnostic finished; no writes were attempted. Returning to firmware.`
+3. O app retorna sozinho ao firmware/menu de boot. Não há confirmação manual,
+   tecla U, nem timeout interativo.
+4. Desligue pelo botão power (ou pela opção de desligar do menu do firmware),
+   **remova o pendrive** e religue.
+5. Entre na BIOS (**F2**) e reative o Secure Boot; salve e saia.
+6. No Windows, reative o BitLocker (`manage-bde -protectors -enable C:`).
+
+Tempo típico em tela: poucos segundos. Se a máquina parecer parada, aguarde
+~30 s antes de desligar; o relatório já contém tudo até o ponto alcançado.
+
+## 5. Pegar o REPORT.TXT
+
+1. No Windows, abra o pendrive.
+2. Copie a pasta `GA107-PREFLIGHT\RUNnn` inteira (ou só `REPORT.TXT`).
+3. Confira que o arquivo termina com uma linha `FINAL status=...`.
+4. Guarde também o hash do `.EFI` usado e a versão do build
+   (`build-manifest.json`).
+
+Status final esperado:
+
+```
+FINAL status=0x8000000000000006 stage=diagnostic-cold-state attempted=0 driver_release=0 clean=1
+```
+
+`0x8000000000000006` é `EFI_NOT_READY` e, aqui, significa **"capturei e voltei
+ao firmware"** — não é falha. `attempted=0` e `clean=1` confirmam que nenhuma
+tentativa de unlock ocorreu.
+
+## 6. O que cada trecho do REPORT.TXT significa
+
+| Linha | Conteúdo | Por que importa |
+|---|---|---|
+| `BUILD MODE: GA107 DIAGNOSTIC PREFLIGHT ...` | confirma o alvo compilado | descarta binário trocado |
+| `GA107 SecureBoot query: status=... value=... bytes=...` | estado do Secure Boot durante o boot | contexto do firmware |
+| `PCI enumeration ...` / `PCI target matches=1` | o app achou o `10de:25ec` | confirma que a dGPU está visível |
+| `GA107 identity: revision=... bar0=... msix_cap=... subsystem=...` | revisão PCI, BAR0 do config, offset do MSI-X, subsystem | identidade fina da placa |
+| `config[00]` … `config[f0]` | dump de 256 bytes do PCI config | permite reconstruir o perfil exato |
+| `target BDF=... checks=... pm=... pcie=... msi=... msix=...` | barramento/dispositivo/função e offsets das capabilities | topologia PCI |
+| `GOP[0] path_status=... route=... framebuffer=... size=...` | topologia de vídeo (painel interno, resolução, framebuffer) | específico de notebook |
+| `GOP[0] pci status=... id=... bdf=...` | controlador PCI dono do GOP que desenha o painel | mostra se o painel está na dGPU ou na iGPU |
+| `PCI display[0] id=... class=... rev=... bdf=...` | inventário de todo controlador de vídeo exposto pelo firmware | revela a iGPU mesmo quando o Windows a esconde |
+| `GA107 iGPU: present in firmware` / `absent from firmware` | presença da Intel na enumeração PCI do firmware | responde se a iGPU está realmente desligada |
+| `GA107 PCIe link: max=... current=...` | velocidade/largura máxima negociada e atual (Link Cap/Status) | mostra se o link está treinado em x8 ou degradado |
+| `GA107 BAR0: base=... size=... max=... gran=...` | janela real de BAR0 e granularidade | futura checagem de família |
+| `GA107 ReBAR: bar0=... vram=... above_4g=... state=...` | indicação derivada do tamanho de BAR0 vs. VRAM | distingue ReBAR off/parcial/completo sem ler capacidade estendida |
+| `GA107 straps: pmc_boot0=... pmc_boot1=... memory=... gsp_hwcfg2=...` | straps do PMC e config do GSP | alternativa segura aos fuses |
+| `GA107 fuses: block not probed by design ...` | declara que o bloco de fuses não foi lido | evita stall de engine sem clock |
+| `GA107 PROM sha256=...` | hash de 1 MiB da PROM em BAR+0x300000 | identifica a VBIOS sem fixar hash |
+| `cold state: chip=... plm=... gfw=... WPR2_HI=... SS0=... SS1=...` | estado dos registradores de fuse/selector | base para um perfil GA107 |
+| `GA107 cold expected: chip=0xb77000a1 ...` | expectativa da família, não uma exigência | divergência é informação |
+| `GA107 CAPTURE chip=... memory=... ss0=... ss1=... plm=... gfw=...` | linha-resumo da captura | a mais importante para análise |
+| `CHECK stage=...` | progresso de cada etapa | localiza onde parou, se falhar |
+| `FINAL status=...` | resultado final | `0x8000...0006` + `attempted=0` = sucesso |
+
+Valores de referência desta máquina: memória `0x1800` (6 GiB) e subsystem
+`0x3d0617aa` (Windows reporta `17aa:3d06`). Chip, SS0, SS1, PLM, GFW e WPR2_HI
+**não são fixados** — o objetivo é justamente descobrir os valores reais.
+
+### 6.1 iGPU e rota do painel
+
+O Windows desta máquina reporta a Intel UHD (`8086:a78b`, barramento 0,
+dispositivo 2, função 0) como `CM_PROB_PHANTOM`: o driver está instalado, mas o
+firmware não expõe o dispositivo no boot. A captura responde a mesma pergunta
+pelo lado do firmware:
+
+- `GA107 iGPU: present in firmware` → a Intel existe no barramento PCI; nesse
+  caso um modo híbrido está ativo e o Windows deveria enumerá-la.
+- `GA107 iGPU: absent from firmware` → a iGPU está desligada/oculta pelo BIOS
+  (modo "discrete only" ou equivalente). Reativar exige mudar essa opção no
+  setup do firmware; não é um problema de driver do Windows.
+- `GOP[n] pci id=...` mostra qual controlador desenha o painel. Se o GOP vier
+  da NVIDIA com a Intel ausente, o painel está roteado para a dGPU (mux em modo
+  discreto). Se vier da Intel, o painel passa pela iGPU e a dGPU é offload.
+
+Nada disso é alterado pelo diagnóstico: o app só lê a enumeração e os caminhos
+de dispositivo.
+
+## 7. O que enviar de volta
+
+Envie, nesta ordem de importância:
+
+1. `REPORT.TXT` completo (mesmo truncado, se travou).
+2. `build-manifest.json` + `pe-verification.json` do build usado.
+3. `sha256` do `.EFI` efetivamente copiado para o pendrive.
+4. Contexto: BIOS (`NECN53WW`?), versão do driver NVIDIA, se o Secure Boot
+   estava ligado ou desligado na coleta, e se o boot foi por F12 ou entrada
+   fixa.
+
+Com esses dados é possível montar um perfil de família GA107 (chip, memória,
+selectors, hash de PROM, BAR) sem reutilizar nenhum pin de GA102 — e só então
+avaliar se um caminho de escrita faz sentido.
+
+## 8. Problemas comuns
+
+| Sintoma | Causa provável | Ação |
+|---|---|---|
+| O pendrive não aparece no F12 | USB Boot desligado, Fast Boot ligado ou stick Legacy | reativar USB Boot, desativar Fast Boot, refazer o pendrive em UEFI/FAT32 |
+| Volta ao menu sem gravar nada | Secure Boot ligado bloqueou o binário | desligar Secure Boot (seção 3) |
+| `Preflight or logging failed; no new attempt will start.` | falta `\GA107-PREFLIGHT`, volume não é FAT32 ou o loader não está em USB | conferir o layout da seção 2 |
+| Pasta `RUNnn` criada, mas sem `REPORT.TXT` | volume cheio ou somente leitura | trocar o pendrive / liberar espaço |
+| `REPORT.TXT` cortado no meio | travamento durante a coleta | enviar assim mesmo; a última linha indica a etapa |
+| Reinício em loop | firmware reexecutando o pendrive | remover o pendrive, religar e reativar o Secure Boot |
+| Hash do `.EFI` diferente | build alterado ou cópia corrompida | recompilar e recopiar |
+
+Depois da coleta, sempre: reativar Secure Boot e reativar o BitLocker.
