@@ -209,11 +209,13 @@ static EFI_STATUS ConfigCheck(BOOLEAN Save) {
     (unsigned)(config[2]&0xffU),(unsigned)config[0x10/4],(unsigned)caps.msix,(unsigned)config[0x2c/4]);
   if(caps.pcie) {
     /* Standard PCIe capability: Link Capabilities at +0x0C, Link Control at
-       +0x10 and Link Status at +0x12. Both v1 and v2 layouts keep them here. */
+       +0x10 and Link Status at +0x12. Both v1 and v2 layouts keep them here.
+       Width fields hold the lane count itself (x1=1, x2=2, x8=8, x16=16), not
+       width minus one; the speed field is the encoded generation number. */
     UINT32 linkCap=config[(caps.pcie+0x0c)/4],linkCtlStatus=config[(caps.pcie+0x10)/4];
     GuLog("GA107 PCIe link: max=%s x%u current=%s x%u (cap=%#x ctl_status=%#x)\n",
-      PcieSpeed(linkCap&0xfU),(unsigned)(((linkCap>>4)&0x3fU)+1),
-      PcieSpeed(linkCtlStatus>>16&0xfU),(unsigned)(((linkCtlStatus>>20)&0x3fU)+1),
+      PcieSpeed(linkCap&0xfU),(unsigned)((linkCap>>4)&0x3fU),
+      PcieSpeed(linkCtlStatus>>16&0xfU),(unsigned)((linkCtlStatus>>20)&0x3fU),
       linkCap,linkCtlStatus);
   } else GuLogText("GA107 PCIe link: capability missing; link state not captured\n");
 #else

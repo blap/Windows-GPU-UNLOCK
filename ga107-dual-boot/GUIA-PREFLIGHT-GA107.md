@@ -21,7 +21,7 @@ próprio pendrive, e devolve o controle ao firmware.
 Get-FileHash 'C:\Users\bruno\Desktop\unlockGPU\unlock\build\ga107\RTX3050-6GB-LAPTOP-PREFLIGHT.EFI' -Algorithm SHA256
 ```
 
-Esperado: `58B09B70E1BCF1C316111E05D7CB36D9684B33BA5AAA06A92273D153C3A51961`
+Esperado: `45293EF7BF10230EC8C47BEC5C65AE70F5F19A4E72858DA6D0089896F20F105A`
 (57.856 bytes). Se o hash não bater, recompile com `build.ps1 -Gpu GA107-25EC`
 antes de continuar.
 

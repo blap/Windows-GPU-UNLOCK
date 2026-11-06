@@ -49,9 +49,10 @@ static void ga107_config(UINT32 revision,UINT32 msix) {
   *(UINT32 *)(config+0x7c)=0x112c8de1;
   *(UINT32 *)(config+0x80)=0x00092930;
   /* Link Capabilities: 16 GT/s, x8. Link Status: 16 GT/s, x8. PCIe 4.0 x8 is
-     the expected laptop dGPU link, but the capture accepts any value. */
-  *(UINT32 *)(config+0x84)=0x00000074;
-  *(UINT32 *)(config+0x88)=0x00740000;
+     the expected laptop dGPU link, but the capture accepts any value. Width
+     fields encode the lane count directly (8 = x8). */
+  *(UINT32 *)(config+0x84)=0x00000084;
+  *(UINT32 *)(config+0x88)=0x00840140;
   *(UINT32 *)(config+0xc8)=msix;
 }
 static void ga107_setup(UINT32 revision,UINT32 msix) {
