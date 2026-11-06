@@ -17,7 +17,7 @@
 #endif
 static EFI_GUID PciGuid=EFI_PCI_IO_PROTOCOL_GUID,GopGuid=EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID,
   PathGuid=EFI_DEVICE_PATH_PROTOCOL_GUID,GlobalGuid=EFI_GLOBAL_VARIABLE;
-#ifdef GU_GA107_25EC
+#if defined(GU_GA107_25EC) && !defined(GU_EXPERIMENTAL_GA107)
 static EFI_GUID AcpiGuid=EFI_ACPI_20_TABLE_GUID,Smbios3Guid=SMBIOS3_TABLE_GUID,Smbios2Guid=SMBIOS_TABLE_GUID,
   EdidActiveGuid=EFI_EDID_ACTIVE_PROTOCOL_GUID,EdidDiscoveredGuid=EFI_EDID_DISCOVERED_PROTOCOL_GUID;
 #endif
@@ -138,6 +138,7 @@ static BOOLEAN DisplayCheck(VOID) {
    reported phantom. No AMD GOP exists, so the desktop route/parent pins cannot
    apply. GU_PREFLIGHT_ONLY already blocks every write, reset and DMA path;
    this function only records the topology for the family capture. */
+#if !defined(GU_EXPERIMENTAL_GA107)
 static VOID LogGopPci(UINTN Index,EFI_DEVICE_PATH_PROTOCOL *Path) {
   EFI_DEVICE_PATH_PROTOCOL *rest=Path;EFI_HANDLE parent=NULL;
   EFI_PCI_IO_PROTOCOL *pci=NULL;UINT32 id=0;UINTN s=0,b=0,d=0,f=0;
@@ -149,6 +150,8 @@ static VOID LogGopPci(UINTN Index,EFI_DEVICE_PATH_PROTOCOL *Path) {
   GuLog("GOP[%u] pci status=%#llx id=%#x bdf=%zu:%zu:%zu.%zu (panel route source)\n",
     (unsigned)Index,(unsigned long long)status,id,(size_t)s,(size_t)b,(size_t)d,(size_t)f);
 }
+#endif
+#if !defined(GU_EXPERIMENTAL_GA107)
 static BOOLEAN DisplayCheck(VOID) {
   EFI_HANDLE *handles=NULL;UINTN count=0,usable=0;
   EFI_STATUS status=Gu.bs->LocateHandleBuffer(ByProtocol,&GopGuid,NULL,&count,&handles);
@@ -183,6 +186,85 @@ static BOOLEAN DisplayCheck(VOID) {
     (size_t)count,(size_t)usable);
   return GuLogReady();
 }
+#else
+/* A GOP owns the panel only when LocateDevicePath resolves its parent to the
+   exact target PciIo. The laptop firmware also exposes a pathless console
+   shadow of the same scanout; that duplicate is acceptable, anything else is
+   not because a write run must leave the scanout on the unlocked GPU. */
+static BOOLEAN TargetGopParent(EFI_DEVICE_PATH_PROTOCOL *Path) {
+  EFI_DEVICE_PATH_PROTOCOL *remaining=Path;EFI_HANDLE parent=NULL;
+  EFI_PCI_IO_PROTOCOL *pci=NULL;UINT32 id=0,subsystem=0;UINTN s=0,b=0,d=0,f=0;
+  if(!Path || !Gu.bs->LocateDevicePath)return FALSE;
+  EFI_STATUS status=Gu.bs->LocateDevicePath(&PciGuid,&remaining,&parent);
+  /* The PCI node must be consumed; its exact byte count varies with firmware. */
+  if(EFI_ERROR(status) || !parent || (UINT8 *)remaining<=(UINT8 *)Path)return FALSE;
+  status=Gu.bs->HandleProtocol(parent,&PciGuid,(VOID **)&pci);
+  if(EFI_ERROR(status) || !pci || !pci->GetLocation || !pci->Pci.Read)return FALSE;
+  status=pci->GetLocation(pci,&s,&b,&d,&f);
+  if(EFI_ERROR(status) || s || b!=1 || d || f)return FALSE;
+  status=pci->Pci.Read(pci,EfiPciIoWidthUint32,0,1,&id);
+  if(!EFI_ERROR(status))status=pci->Pci.Read(pci,EfiPciIoWidthUint32,0x2c,1,&subsystem);
+  GuLog("GA107 GOP PCI parent: status=%#llx id=%#x subsystem=%#x bdf=%zu:%zu:%zu.%zu\n",
+    (unsigned long long)status,id,subsystem,(size_t)s,(size_t)b,(size_t)d,(size_t)f);
+  return !EFI_ERROR(status) && id==GU_BOARD_ID && subsystem==GU_BOARD_SUBSYSTEM;
+}
+static BOOLEAN DisplayCheck(VOID) {
+  EFI_HANDLE *handles=NULL;UINTN count=0,targets=0;BOOLEAN valid=TRUE;
+  EFI_GRAPHICS_OUTPUT_MODE_INFORMATION physical={0},shadow={0};
+  UINT64 physical_fb=0,shadow_fb=0;UINTN physical_size=0,shadow_size=0;BOOLEAN have_shadow=FALSE;
+  EFI_STATUS status=Gu.bs->LocateHandleBuffer(ByProtocol,&GopGuid,NULL,&count,&handles);
+  GuLog("GOP enumeration: status=%#llx handles=%zu\n",(unsigned long long)status,(size_t)count);
+  if(EFI_ERROR(status) || !handles || !count || count>16) {
+    if(handles)GuFree(handles);return FALSE;
+  }
+  for(UINTN i=0;i<count;i++) {
+    EFI_GRAPHICS_OUTPUT_PROTOCOL *gop=NULL;EFI_DEVICE_PATH_PROTOCOL *path=NULL;
+    status=Gu.bs->HandleProtocol(handles[i],&GopGuid,(VOID **)&gop);
+    if(EFI_ERROR(status) || !gop || !gop->Mode) {
+      GuLog("GOP[%u] invalid protocol/mode: status=%#llx\n",(unsigned)i,(unsigned long long)status);
+      valid=FALSE;break;
+    }
+    EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE *mode=gop->Mode;
+    status=Gu.bs->HandleProtocol(handles[i],&PathGuid,(VOID **)&path);
+    int route=!EFI_ERROR(status) && path?GuDisplayPath(path,256):0;
+    GuLog("GOP[%u] path_status=%#llx route=%d framebuffer=%#llx bytes=%zu mode=%u max_mode=%u info_bytes=%zu console=%u\n",
+      (unsigned)i,(unsigned long long)status,route,(unsigned long long)mode->FrameBufferBase,
+      (size_t)mode->FrameBufferSize,mode->Mode,mode->MaxMode,(size_t)mode->SizeOfInfo,
+      (unsigned)(handles[i]==Table->ConsoleOutHandle));
+    if(!path) {
+      /* Only the system console may shadow the physical target without a path. */
+      if(handles[i]!=Table->ConsoleOutHandle || have_shadow || !mode->Info ||
+         mode->SizeOfInfo<sizeof(*mode->Info)) {valid=FALSE;break;}
+      shadow=*mode->Info;shadow_fb=mode->FrameBufferBase;shadow_size=mode->FrameBufferSize;
+      have_shadow=TRUE;continue;
+    }
+    if(!mode->Info || mode->SizeOfInfo<sizeof(*mode->Info)) {valid=FALSE;break;}
+    GopInfoLog(i,mode->Info);
+    if(!TargetGopParent(path) || !mode->FrameBufferBase || !mode->FrameBufferSize ||
+       mode->Info->PixelFormat>PixelBlueGreenRedReserved8BitPerColor ||
+       !mode->Info->HorizontalResolution || !mode->Info->VerticalResolution ||
+       mode->Info->PixelsPerScanLine<mode->Info->HorizontalResolution ||
+       (UINT64)mode->Info->PixelsPerScanLine*mode->Info->VerticalResolution>mode->FrameBufferSize/4) {
+      valid=FALSE;break;
+    }
+    physical=*mode->Info;physical_fb=mode->FrameBufferBase;physical_size=(UINTN)mode->FrameBufferSize;
+    targets++;
+  }
+  if(valid && have_shadow) {
+    BOOLEAN stub=shadow.PixelFormat==PixelBltOnly && !shadow_fb && !shadow_size;
+    BOOLEAN match=!stub && shadow.Version==physical.Version && shadow.PixelFormat==physical.PixelFormat &&
+      shadow.HorizontalResolution==physical.HorizontalResolution &&
+      shadow.VerticalResolution==physical.VerticalResolution &&
+      shadow.PixelsPerScanLine==physical.PixelsPerScanLine &&
+      shadow_fb==physical_fb && shadow_size==physical_size;
+    GuLog("GOP console shadow stub=%u match=%u\n",(unsigned)stub,(unsigned)match);
+    valid=stub || match;
+  }
+  GuFree(handles);
+  GuLog("GOP result: valid=%u target_physical=%zu\n",valid,(size_t)targets);
+  return valid && targets==1 && GuLogReady();
+}
+#endif /* GU_EXPERIMENTAL_GA107 */
 #endif
 static EFI_STATUS ReadConfig(UINT32 *Config) {
   for(UINTN i=0;i<64;i++)if(EFI_ERROR(GuConfigRead(EfiPciIoWidthUint32,(UINT32)i*4,&Config[i]))) {
@@ -406,7 +488,7 @@ static EFI_STATUS ColdCheck(VOID) {
   GuLog("cold state: chip=%#x plm=%#x gfw=%#x/%#x/%#x WPR2_HI=%#x SS0=%#x SS1=%#x\n",
     chip,plm,s.plm,s.boot,s.cpuctl,hi,ss0,ss1);
   UINT32 memory=GuRead32(0x1183a4);
-#if !defined(GU_EXPERIMENTAL_3090)
+#if !defined(GU_EXPERIMENTAL)
   GuLog("DIAGNOSTIC PREFLIGHT ONLY: chip baseline=UNKNOWN SS0 baseline=UNKNOWN memory=%#x expected=%#x; cannot arm; no GPU writes/reset/DMA/driver release\n",memory,GU_DEVICE_MEMORY_SIZE);
 #ifdef GU_GA107_25EC
   GuLog("GA107 cold expected: chip=0xb77000a1 (family revision, runtime authoritative) memory=0x1800 subsystem=%#x\n",GU_BOARD_SUBSYSTEM);
@@ -424,7 +506,7 @@ static EFI_STATUS ColdCheck(VOID) {
 #ifdef GU_ENTRY_LATCHED
   UINT32 entry0=0,entry1=0;BOOLEAN latched=GuGetEntrySelectors(&entry0,&entry1);
   GuLog("cold expected: profile=%s chip=%#x memory=%#x entry_latched=%u SS0=%#x SS1=%#x SS0target=0x88888888 SS1policy=%s entry=%#x target=0x8\n",
-    GU_STOCK_PROFILE_NAME,0xb72000a1U,GU_DEVICE_MEMORY_SIZE,latched,entry0,entry1,
+    GU_STOCK_PROFILE_NAME,GU_STOCK_PROFILE_CHIP,GU_DEVICE_MEMORY_SIZE,latched,entry0,entry1,
 #ifdef GU_ENTRY_LATCHED_SS1_PRESERVE
     "preserve",
 #else
@@ -433,12 +515,12 @@ static EFI_STATUS ColdCheck(VOID) {
     entry1);
 #else
   GuLog("cold expected: profile=%s chip=%#x memory=%#x SS0=%#x SS1=%#x\n",
-    GU_STOCK_PROFILE_NAME,0xb72000a1U,GU_DEVICE_MEMORY_SIZE,GU_STOCK_PROFILE_SS0,6U);
+    GU_STOCK_PROFILE_NAME,GU_STOCK_PROFILE_CHIP,GU_DEVICE_MEMORY_SIZE,GU_STOCK_PROFILE_SS0,6U);
 #endif
   GuLog("cold observed: profile=%s chip=%#x memory=%#x SS0=%#x SS1=%#x\n",
     GU_STOCK_PROFILE_NAME,chip,memory,ss0,ss1);
   if(Gu.fault)return EFI_DEVICE_ERROR;
-  if(chip!=0xb72000a1 || memory!=GU_DEVICE_MEMORY_SIZE ||
+  if(chip!=GU_STOCK_PROFILE_CHIP || memory!=GU_DEVICE_MEMORY_SIZE ||
      gpu_unlock_gfw_assess(&s) || s.plm!=0x8b8f || s.boot!=0x3ff || s.cpuctl!=0x10 ||
      hi!=0 || plm!=0xffffff8f || !Gu.prom_verified)
     return EFI_NOT_READY;
@@ -471,7 +553,7 @@ static EFI_STATUS ColdCheck(VOID) {
   return EFI_SUCCESS;
 #endif
 }
-#ifdef GU_GA107_25EC
+#if defined(GU_GA107_25EC) && !defined(GU_EXPERIMENTAL_GA107)
 static const char *HexSha256(const UINT8 Digest[32]) {
   static const char hex[]="0123456789abcdef";static char text[65];
   for(UINTN i=0;i<32;i++){text[i*2]=hex[Digest[i]>>4];text[i*2+1]=hex[Digest[i]&15];}
@@ -490,7 +572,7 @@ static VOID LogPromImages(const UINT8 *Prom,UINTN Size) {
   }
 }
 #endif
-#ifdef GU_GA107_25EC
+#if defined(GU_GA107_25EC) && !defined(GU_EXPERIMENTAL_GA107)
 /* Read-only capture set. Everything here is bounded, optional and non-faulting:
    a missing ACPI/SMBIOS table, an EDID-less panel or an unreadable register is
    recorded in REPORT.TXT instead of aborting the diagnostic. */
@@ -851,6 +933,13 @@ static EFI_STATUS PromCheck(VOID) {
   VOID *prom=GuAlloc(1048576);if(!prom)return EFI_OUT_OF_RESOURCES;
   GuCopyFromIo(prom,(VOID *)(UINTN)(Gu.bar_base+0x300000),1048576);
 #ifdef GU_GA107_25EC
+#if defined(GU_EXPERIMENTAL_GA107)
+  /* The write profile never saves a machine-specific VBIOS; it only proves the
+     live window matches the reviewed dump pinned at build time. */
+  BOOLEAN good=!Gu.fault && GuHashMatches(prom,1048576,GU_PROM_SHA256);
+  GuFree(prom);Gu.prom_verified=good;GuLog("live PROM hash matched=%u\n",(unsigned)good);
+  return good?EFI_SUCCESS:EFI_CRC_ERROR;
+#else
   UINT8 digest[32];
   if(Gu.fault){GuFree(prom);GuLogText("GA107 PROM read failed; cold capture cannot be trusted.\n");return EFI_DEVICE_ERROR;}
   GuSha256(prom,1048576,digest);
@@ -866,19 +955,21 @@ static EFI_STATUS PromCheck(VOID) {
   GuLogText("GA107 PROM pinned=0: no reviewed GA107 hash; capture only, write paths remain blocked.\n");
   if(EFI_ERROR(wrote))return wrote;
   return GuLogReady()?EFI_SUCCESS:EFI_DEVICE_ERROR;
+#endif
 #else
-  BOOLEAN good=!Gu.fault && GuHashMatches(prom,1048576,"8ea297373e9e5d3600ff41ad9fae88f2d14c98c017d100669f7333981da673b4");
+  BOOLEAN good=!Gu.fault && GuHashMatches(prom,1048576,GU_PROM_SHA256);
   GuFree(prom);Gu.prom_verified=good;GuLog("live PROM hash matched=%u\n",(unsigned)good);return good?EFI_SUCCESS:EFI_CRC_ERROR;
 #endif
 }
 static EFI_STATUS Arm(VOID) {
-#if !defined(GU_EXPERIMENTAL_3090)
+#if !defined(GU_EXPERIMENTAL)
   return EFI_UNSUPPORTED;
 #else
   if(!Gu.profile_verified || Gu.fault || !Gu.display_ok)return EFI_ACCESS_DENIED;
   if(!Table->ConIn || !Table->ConIn->Reset || !Table->ConIn->ReadKeyStroke)return EFI_UNSUPPORTED;
   EFI_STATUS status=Table->ConIn->Reset(Table->ConIn,FALSE);if(EFI_ERROR(status))return status;
-  GuLog("EXPERIMENTAL MANUAL UNLOCK: profile=%s exact RTX3090 24GB / AMD display / verified PROM and assets.\n",GU_STOCK_PROFILE_NAME);
+  GuLog("EXPERIMENTAL MANUAL UNLOCK: profile=%s exact %s / target display / verified PROM and assets.\n",
+    GU_STOCK_PROFILE_NAME,GU_TARGET_NAME);
   if(PendingOwner.agent)GuLogText("U will release the RTX firmware driver, restore verified access settings if needed, then recheck and attempt once.\n");
   GuLogText("Press U to attempt once; Esc or 30-second timeout cancels.\n");
   if(!GuLogReady())return EFI_DEVICE_ERROR;
@@ -923,16 +1014,16 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE Image,EFI_SYSTEM_TABLE *St) {
   memset(&PendingOwner,0,sizeof(PendingOwner));
   Stage="usb-log";EFI_STATUS status=GuIoOpen(Image,St);BOOLEAN attempted=FALSE,release_attempted=FALSE;
   if(EFI_ERROR(status))goto finish;
-#if defined(GU_EXPERIMENTAL_3090)
-  GuLog("BUILD MODE: EXPERIMENTAL MANUAL UNLOCK; compile-time profile=%s. The shared I/O preflight banner above is superseded: exact-card checks and manual U can authorize one stock transaction.\n",GU_STOCK_PROFILE_NAME);
+#if defined(GU_EXPERIMENTAL)
+  GuLog("BUILD MODE: EXPERIMENTAL MANUAL UNLOCK; compile-time profile=%s target=%s. The shared I/O preflight banner above is superseded: exact-card checks and manual U can authorize one stock transaction.\n",GU_STOCK_PROFILE_NAME,GU_TARGET_NAME);
 #endif
-#ifdef GU_GA107_25EC
+#if defined(GU_GA107_25EC) && !defined(GU_EXPERIMENTAL_GA107)
   GuLog("BUILD MODE: GA107 DIAGNOSTIC PREFLIGHT (read-only); target 10de:25ec subsystem=%#x; no writes, reset, DMA or driver release.\n",GU_BOARD_SUBSYSTEM);
 #endif
   UINT8 secure=0xff;UINTN bytes=1;
   Stage="secure-boot";
   status=St->RuntimeServices->GetVariable(L"SecureBoot",&GlobalGuid,NULL,&bytes,&secure);
-#ifdef GU_GA107_25EC
+#if defined(GU_GA107_25EC) && !defined(GU_EXPERIMENTAL_GA107)
   /* This capture never writes, so the firmware security state is recorded for
      the future Windows handoff design instead of gating the diagnostic run. */
   GuLog("GA107 SecureBoot query: status=%#llx value=%u bytes=%zu (recorded, not enforced)\n",
@@ -942,7 +1033,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE Image,EFI_SYSTEM_TABLE *St) {
   if(EFI_ERROR(status) || bytes!=1 || secure){status=EFI_SECURITY_VIOLATION;goto finish;}
 #endif
   status=Step(status);if(EFI_ERROR(status))goto finish;
-#ifdef GU_GA107_25EC
+#if defined(GU_GA107_25EC) && !defined(GU_EXPERIMENTAL_GA107)
   /* Firmware-provided ACPI/SMBIOS are captured before the target is touched;
      they are read-only RAM walks and never gate the run. */
   Stage="firmware-tables";status=Step(FirmwareTables());if(EFI_ERROR(status))goto finish;
@@ -952,14 +1043,14 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE Image,EFI_SYSTEM_TABLE *St) {
   Stage="display";Gu.display_ok=DisplayCheck();status=Step(Gu.display_ok?EFI_SUCCESS:EFI_UNSUPPORTED);if(EFI_ERROR(status))goto finish;
   /* Read-only validation precedes ownership, asset loading and manual input. */
   Stage="bar0";status=Step(BarCheck());if(EFI_ERROR(status))goto finish;
-#ifdef GU_GA107_25EC
+#if defined(GU_GA107_25EC) && !defined(GU_EXPERIMENTAL_GA107)
   /* BAR0 is now known, so config space, the PCI inventory, EDID and the fixed
      MMIO allowlist can be captured without touching the PROM window. */
   Stage="full-capture";status=Step(FullCapture());if(EFI_ERROR(status))goto finish;
 #endif
   Stage="prom";status=Step(PromCheck());if(EFI_ERROR(status))goto finish;
   Stage="diagnostic-cold-state";status=Step(ColdCheck());
-#if !defined(GU_EXPERIMENTAL_3090)
+#if !defined(GU_EXPERIMENTAL)
   goto finish;
 #else
   if(EFI_ERROR(status))goto finish;
@@ -1042,7 +1133,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE Image,EFI_SYSTEM_TABLE *St) {
   }
   GuReleaseAssets();
   if(!EFI_ERROR(status))GuConsole("UEFI transaction completed and cleaned up. Returning to firmware; Windows validation is pending.\n");
-#ifdef GU_GA107_25EC
+#if defined(GU_GA107_25EC) && !defined(GU_EXPERIMENTAL_GA107)
   else GuConsole("GA107 read-only diagnostic finished; no writes were attempted. Returning to firmware.\n");
 #else
   else GuConsole("Attempt cancelled or rejected. Returning without another attempt.\n");

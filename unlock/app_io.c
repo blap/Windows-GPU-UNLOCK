@@ -86,7 +86,9 @@ EFI_STATUS GuIoOpen(EFI_HANDLE Image,EFI_SYSTEM_TABLE *St) {
   status=Table->BootServices->HandleProtocol(loaded->DeviceHandle,&FsGuid,(VOID **)&fs);
   if(EFI_ERROR(status) || !fs)return EFI_UNSUPPORTED;
   status=fs->OpenVolume(fs,&Root);if(EFI_ERROR(status) || !Root)return EFI_DEVICE_ERROR;
-#if defined(GU_GA107_25EC)
+#if defined(GU_EXPERIMENTAL_GA107)
+  status=Root->Open(Root,&Parent,L"\\GA107-EXPERIMENTAL",EFI_FILE_MODE_READ|EFI_FILE_MODE_WRITE,0);
+#elif defined(GU_GA107_25EC)
   status=Root->Open(Root,&Parent,L"\\GA107-PREFLIGHT",EFI_FILE_MODE_READ|EFI_FILE_MODE_WRITE,0);
 #elif defined(GU_EXPERIMENTAL_3090)
   status=Root->Open(Root,&Parent,L"\\RTX3090-UNLOCK",EFI_FILE_MODE_READ|EFI_FILE_MODE_WRITE,0);
@@ -111,7 +113,9 @@ EFI_STATUS GuIoOpen(EFI_HANDLE Image,EFI_SYSTEM_TABLE *St) {
     if(status!=EFI_NOT_FOUND)return status;
     status=Run->Open(Run,&Report,L"REPORT.TXT",EFI_FILE_MODE_READ|EFI_FILE_MODE_WRITE|EFI_FILE_MODE_CREATE,0);
     if(EFI_ERROR(status) || !Report)return EFI_DEVICE_ERROR;
-#if defined(GU_GA107_25EC)
+#if defined(GU_EXPERIMENTAL_GA107)
+    GuLog("RTX3050 GA107 EXPERIMENTAL MANUAL UNLOCK\nRUN%02u\nManual U starts one hardware transaction; Esc or timeout cancels. Hardware success unverified.\n",(unsigned)slot);
+#elif defined(GU_GA107_25EC)
     GuLog("GA107 read-only cold-state diagnostic (RTX 3050 6GB Laptop, 10de:25ec)\nRUN%02u\nCannot arm: GPU writes, DMA, reset and driver release are blocked.\nCapture chip/BAR/PROM/selectors and return to firmware.\n",(unsigned)slot);
 #elif defined(GU_EXPERIMENTAL_3090)
     GuLog("RTX3090 AMD EXPERIMENTAL MANUAL UNLOCK\nRUN%02u\nManual U starts one hardware transaction; Esc or timeout cancels. Hardware success unverified.\n",(unsigned)slot);

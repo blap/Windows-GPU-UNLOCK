@@ -6,30 +6,37 @@ param(
  [string]$ColdCapture='G:/RTX3090-PREFLIGHT/RUN00/REPORT.TXT',
  [string]$Assets=(Join-Path $PSScriptRoot '../analysis/pinned-assets'),
  [string]$Clang='clang',
- [string]$VcVars='C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Auxiliary/Build/vcvars64.bat',
+ [string]$VcVars='C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat',
  [ValidateSet('RTX3090','GA107-25EC')][string]$Gpu='RTX3090',
  [switch]$ExperimentalUnlock,
+ [switch]$ExperimentalGA107,
  [ValidateSet('original03100062','observed03000062','entryLatchedSs1Preserve','entryLatchedSs1Full')][string]$StockProfile
 )
 $ErrorActionPreference='Stop'
 Push-Location -LiteralPath $PSScriptRoot
 try {
  if(!(Test-Path -LiteralPath $PSScriptRoot)){throw 'Missing output parent'}
- if($Gpu -eq 'GA107-25EC' -and ($ExperimentalUnlock -or $WithLocalFixtures)){throw 'GA107-25EC is diagnostic-only: no experimental or local write fixtures'}
- if($ExperimentalUnlock -and !$PSBoundParameters.ContainsKey('StockProfile')){throw '-StockProfile is required with -ExperimentalUnlock'}
- if(!$ExperimentalUnlock -and $PSBoundParameters.ContainsKey('StockProfile')){throw '-StockProfile is only valid with -ExperimentalUnlock'}
+ if($ExperimentalUnlock -and $ExperimentalGA107){throw 'Select exactly one experimental profile'}
+ if($ExperimentalGA107 -and $Gpu -ne 'GA107-25EC'){throw '-ExperimentalGA107 requires -Gpu GA107-25EC'}
+ if($ExperimentalUnlock -and $Gpu -ne 'RTX3090'){throw '-ExperimentalUnlock requires -Gpu RTX3090'}
+ if($Gpu -eq 'GA107-25EC' -and !$ExperimentalGA107 -and ($ExperimentalUnlock -or $WithLocalFixtures)){throw 'GA107-25EC is diagnostic-only: no experimental or local write fixtures'}
+ if(($ExperimentalUnlock -or $ExperimentalGA107) -and !$PSBoundParameters.ContainsKey('StockProfile')){throw '-StockProfile is required with an experimental profile'}
+ if(!$ExperimentalUnlock -and !$ExperimentalGA107 -and $PSBoundParameters.ContainsKey('StockProfile')){throw '-StockProfile is only valid with an experimental profile'}
+ if($ExperimentalGA107 -and $StockProfile -notlike 'entryLatchedSs1*'){throw 'GA107 has no evidenced fixed selector; select an entryLatchedSs1* policy'}
  $ga107=$Gpu -eq 'GA107-25EC'
- $selection=if($ga107){'ga107'}elseif($ExperimentalUnlock){$StockProfile}else{'default'}
+ $ga107exp=[bool]$ExperimentalGA107
+ if($ga107exp -and !$PSBoundParameters.ContainsKey('Prom')){$Prom='F:/GA107-PREFLIGHT/RUN06/PROM.BIN'}
+ $selection=if($ga107exp){"ga107-experimental-$StockProfile"}elseif($ga107){'ga107'}elseif($ExperimentalUnlock){$StockProfile}else{'default'}
  $out="build/tests/$selection"
  New-Item -ItemType Directory -Path $out -Force | Out-Null
- $profiles=if($ExperimentalUnlock){@($StockProfile)}else{@('original03100062','observed03000062','entryLatchedSs1Preserve','entryLatchedSs1Full')}
+ $profiles=if($ExperimentalUnlock -or $ga107exp){@($StockProfile)}else{@('original03100062','observed03000062','entryLatchedSs1Preserve','entryLatchedSs1Full')}
  function ProfileDefine([string]$profile) {
   switch($profile){'original03100062'{'-DGU_STOCK_PROFILE_ORIGINAL_03100062'} 'observed03000062'{'-DGU_STOCK_PROFILE_OBSERVED_03000062'} 'entryLatchedSs1Preserve'{'-DGU_ENTRY_LATCHED_SS1_PRESERVE'} 'entryLatchedSs1Full'{'-DGU_ENTRY_LATCHED_SS1_FULL'}}
  }
- # Import VS2022's host CRT/SDK environment for the official LLVM compiler.
+ # Import the Visual Studio host CRT/SDK environment for the official LLVM compiler.
  $vc=$VcVars
  $environment=& cmd.exe /d /c "call `"$vc`" >nul && set"
- if($LASTEXITCODE -ne 0){throw 'VS2022 environment failed'}
+ if($LASTEXITCODE -ne 0){throw 'Visual Studio environment failed'}
  foreach($line in $environment){if($line -match '^([^=]+)=(.*)$'){[Environment]::SetEnvironmentVariable($matches[1],$matches[2],'Process')}}
  $flags=@('-std=c11','-O1','-Wall','-Wextra','-Werror','-Wno-unused-parameter','-Wno-unused-function','-D_CRT_SECURE_NO_WARNINGS','-Icompat','-I../deps/edk2/MdePkg/Include','-I../deps/edk2/MdePkg/Include/X64')
  $core=@('port.c','compat.c','vendor/unlock_610.c','vendor/prep_610.c','vendor/layout_610.c','vendor/vbios_610.c','vendor/gfw_eval.c')
@@ -44,7 +51,14 @@ try {
   @{Name='master-attributes';Sources=@('tests/test_master_attributes.c')+$core;Defines=$defs+@('-DGU_HOST_WRITE_TEST');Args=@()},
   @{Name='runtime';Sources=@('tests/test_runtime.c','format.c',"$out/runtime-host.obj");Defines=@('-fno-builtin');Args=@()}
  )
- if($ga107){
+ if($ga107exp){
+  $expDefs=$defs+@('-DGU_GA107_25EC','-DGU_EXPERIMENTAL_GA107',(ProfileDefine $StockProfile))
+  $jobs=@(
+   @{Name="profile-lock-$StockProfile";Sources=@('tests/test_profile_lock.c','port.c');Defines=$expDefs;Args=@()},
+   @{Name="ga107-experimental-$StockProfile";Sources=@('tests/test_ga107_experimental.c','app_io.c','ownership.c','format.c','sha256.c','checks.c')+$core;Defines=$expDefs;Args=@($Prom,'-')}
+  )
+ }
+ elseif($ga107){
   $jobs=@(
    @{Name='ga107-preflight';Sources=@('tests/test_ga107_preflight.c','app.c','app_io.c','ownership.c','format.c','sha256.c','checks.c')+$core;Defines=$defs+@('-DGU_GA107_25EC');Args=@()}
   )
@@ -67,11 +81,18 @@ try {
     }
     $experimentalArgs+=$Assets
    }
-   foreach($profile in $profiles) {
-    $profileDefs=$defs+@('-DGU_EXPERIMENTAL_3090',(ProfileDefine $profile))
-    if($haveAssets){$jobs+=@{Name="core24GB-$profile";Sources=@('tests/test_efi_transaction.c')+$core;Defines=$profileDefs;Args=@($Prom,$Assets,$ColdCapture)}}
-    $appTest=if($profile -like 'entryLatchedSs1*'){'tests/test_entry_latched.c'}else{'tests/test_3090_experimental.c'}
-    $jobs+=@{Name="experimental-$profile";Sources=@($appTest,'app_io.c','ownership.c','format.c','sha256.c','checks.c')+$core;Defines=$profileDefs;Args=$experimentalArgs}
+   if($ga107exp) {
+    if($haveAssets) {
+     ($jobs | Where-Object {$_.Name -eq "ga107-experimental-$StockProfile"}).Args=@($Prom,'-',$Assets)
+     $jobs+=@{Name="core6GB-$StockProfile";Sources=@('tests/test_efi_transaction.c')+$core;Defines=$expDefs;Args=@($Prom,$Assets)}
+    }
+   } else {
+    foreach($profile in $profiles) {
+     $profileDefs=$defs+@('-DGU_EXPERIMENTAL_3090',(ProfileDefine $profile))
+     if($haveAssets){$jobs+=@{Name="core24GB-$profile";Sources=@('tests/test_efi_transaction.c')+$core;Defines=$profileDefs;Args=@($Prom,$Assets,$ColdCapture)}}
+     $appTest=if($profile -like 'entryLatchedSs1*'){'tests/test_entry_latched.c'}else{'tests/test_3090_experimental.c'}
+     $jobs+=@{Name="experimental-$profile";Sources=@($appTest,'app_io.c','ownership.c','format.c','sha256.c','checks.c')+$core;Defines=$profileDefs;Args=$experimentalArgs}
+    }
    }
  }
   $results=@()
@@ -87,15 +108,15 @@ try {
   $code=$LASTEXITCODE;$results+=[ordered]@{Name=$job.Name;ExitCode=$code}
   if($code -ne 0){throw "Test failed: $($job.Name)"}
  }
- $peBase=if($ga107){'build/ga107/RTX3050-6GB-LAPTOP-PREFLIGHT'}elseif($ExperimentalUnlock){"build/experimental/$StockProfile/RTX3090-EXPERIMENTAL-$StockProfile"}else{'build/RTX3090-PREFLIGHT'}
+ $peBase=if($ga107exp){"build/ga107-experimental/$StockProfile/RTX3050-EXPERIMENTAL-$StockProfile"}elseif($ga107){'build/ga107/RTX3050-6GB-LAPTOP-PREFLIGHT'}elseif($ExperimentalUnlock){"build/experimental/$StockProfile/RTX3090-EXPERIMENTAL-$StockProfile"}else{'build/RTX3090-PREFLIGHT'}
  & python tests/test_pe.py "$peBase.EFI" "$peBase.map"
  if($LASTEXITCODE -ne 0){throw 'PE tests failed'}
   $stockComplete=([bool]$WithLocalFixtures -and [bool]$haveAssets)
-  $resultPath=if($ga107){"$out/test-results-ga107.json"}elseif($WithLocalFixtures){"$out/test-results-local.json"}else{"$out/test-results.json"}
-  $summary=[ordered]@{AllPassed=$(if($ga107){$true}else{(!$WithLocalFixtures -or $stockComplete)});ExecutedTestsPassed=$true;ExperimentalComplete=$stockComplete;HardwareAccess=$false;Mode=$(if($ga107){'ga107-diagnostic-preflight-host-mocks'}else{'preflight-and-experimental-host-mocks'});Results=$results;
-   StockProfile=$(if($ExperimentalUnlock){$StockProfile}else{$null});TestedProfiles=$profiles;StockTransactions=$(if($ga107){'N/A: GA107 diagnostic target performs no transactions'}elseif($haveAssets){'Actual PROM + verified stock assets, EFI mocked; selected SS0 simulated'}else{'BLOCKED: missing stock asset fixtures'});WithLocalFixtures=[bool]$WithLocalFixtures;Gpu=$Gpu
+  $resultPath=if($ga107exp){"$out/test-results-ga107-experimental.json"}elseif($ga107){"$out/test-results-ga107.json"}elseif($WithLocalFixtures){"$out/test-results-local.json"}else{"$out/test-results.json"}
+  $summary=[ordered]@{AllPassed=$(if($ga107 -and !$ga107exp){$true}else{(!$WithLocalFixtures -or $stockComplete)});ExecutedTestsPassed=$true;ExperimentalComplete=$stockComplete;HardwareAccess=$false;Mode=$(if($ga107exp){'ga107-experimental-host-mocks'}elseif($ga107){'ga107-diagnostic-preflight-host-mocks'}else{'preflight-and-experimental-host-mocks'});Results=$results;
+   StockProfile=$(if($ExperimentalUnlock -or $ga107exp){$StockProfile}else{$null});TestedProfiles=$profiles;StockTransactions=$(if($ga107exp){if($haveAssets){'Actual GA107 PROM + shared GA10x assets (GA102 610.43.03), EFI mocked; GA107 asset compatibility unverified'}else{'BLOCKED: missing stock asset fixtures'}}elseif($ga107){'N/A: GA107 diagnostic target performs no transactions'}elseif($haveAssets){'Actual PROM + verified stock assets, EFI mocked; selected SS0 simulated'}else{'BLOCKED: missing stock asset fixtures'});WithLocalFixtures=[bool]$WithLocalFixtures;Gpu=$Gpu
   }
-  if($ga107){$summary.TestedProfiles=@()}
+  if($ga107 -and !$ga107exp){$summary.TestedProfiles=@()}
   $summary | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 -LiteralPath $resultPath
   "All $($jobs.Count) host mock groups and PE tests passed; hardware untested."
   if($WithLocalFixtures -and !$stockComplete) {

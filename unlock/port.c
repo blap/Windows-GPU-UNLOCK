@@ -13,7 +13,7 @@ BOOLEAN GuEntrySelectorsMatch(UINT32 Ss0, UINT32 Ss1) {
   return EntryLatched && Gu.prom_verified && !Gu.fault && Ss0==EntrySs0 && Ss1==EntrySs1;
 }
 BOOLEAN GuLatchEntrySelectors(UINT32 Ss0, UINT32 Ss1) {
-  if(Gu.fault || !Gu.prom_verified || Gu.started || Ss0==0xffffffffU ||
+  if(Gu.fault || !Gu.prom_verified || Gu.started || Ss0==0 || Ss0==0xffffffffU ||
      (Ss0&0xffff0000U)==0xbadf0000U || Ss0==0x88888888U || Ss1>0xfU)return FALSE;
   if(EntryLatched)return GuEntrySelectorsMatch(Ss0,Ss1);
   EntrySs0=Ss0;EntrySs1=Ss1;EntryLatched=TRUE;return TRUE;

@@ -4,8 +4,8 @@
 #define GU_PREFLIGHT_FIXTURE
 #include "test_app.c"
 #undef main
-#if GU_PREFLIGHT_ONLY != 1
-#error GA107 test requires the read-only preflight path
+#if GU_PREFLIGHT_ONLY != 1 && !defined(GU_EXPERIMENTAL_GA107)
+#error GA107 test requires the read-only preflight path unless the experimental profile is selected
 #endif
 
 static UINT64 ga107_bar_base=0x90000000ULL;
@@ -63,32 +63,49 @@ static void ga107_config(UINT32 revision,UINT32 msix) {
   *(UINT32 *)(config+0x88)=0x00840140;
   *(UINT32 *)(config+0xc8)=msix;
 }
-static void ga107_setup(UINT32 revision,UINT32 msix) {
+static void ga107_setup_mode(UINT32 revision,UINT32 msix,enum app_case mode) {
   firmware_table_entries=2;
-  app_setup(APP_SUCCESS);
+  app_setup(mode);
   ga107_config(revision,msix);
   *(UINT32 *)(config+0x100)=0xdeadbeefU;
   registers[0]=0xb77000a1U;
   registers[0x1183a4/4]=0x1800U;
   registers[PLM/4]=0xffffff8fU;
+#ifdef GU_EXPERIMENTAL_GA107
+  /* RUN06 cold values; the experimental profile latches them instead of
+     assuming a fixed selector. */
+  registers[SS0/4]=test_entry_ss0;
+  registers[SS1/4]=test_entry_ss1;
+#else
   registers[SS0/4]=0x03000062U;
   registers[SS1/4]=6U;
+#endif
   /* Layout inputs from the kernel's own cold-state reads: VGA workspace with
      bit 3 clear (default top-of-FB base), MMU lock whose exclusive high end is
-     the FB top and whose start is the last MiB. */
+     not the FB top, so it is recorded but does not constrain the reservation. */
   registers[0x625f04/4]=0x00000001U;
   registers[0x1fa7c4/4]=0x00000030U;
   registers[0x1fa7c8/4]=0x0045cb8fU;
   registers[0x1fa7cc/4]=0x0000000fU;
   registers[0x1fa824/4]=0U;
-  registers[0x1fa82c/4]=0x17ff000U;
-  registers[0x1fa830/4]=0x1800000U;
+  registers[0x1fa82c/4]=0x100000U;
+  registers[0x1fa830/4]=0x16ffff0U;
   registers[0x823818/4]=0x0000000aU;
+#ifndef GU_EXPERIMENTAL_GA107
+  /* The read-only capture reports every NVGI image start. The experimental
+     PROM hash is taken over the real 1 MiB dump, so the marker stays out. */
   memcpy((UINT8 *)registers+0x300000+0x2000,"NVGI",4);
+#endif
   bs.LocateHandleBuffer=ga107_locate;
   pci.GetBarAttributes=ga107_bar;
-  infos[0].HorizontalResolution=infos[0].PixelsPerScanLine=1920;
+  infos[0].HorizontalResolution=1920;
+  infos[0].PixelsPerScanLine=2048;
   infos[0].VerticalResolution=1080;
+  modes[0].FrameBufferBase=0x4000000000ULL;
+  modes[0].FrameBufferSize=0x870000U;
+}
+static void ga107_setup(UINT32 revision,UINT32 msix) {
+  ga107_setup_mode(revision,msix,APP_SUCCESS);
 }
 static EFI_STATUS ga107_run(void) {
   EFI_STATUS result=efi_main(H(1),&st);
@@ -107,6 +124,9 @@ static BOOLEAN contains(const UINT8 *Haystack,UINTN Size,const char *Needle) {
 static UINT32 capture_dword(const int Kind,UINTN Offset) {
   UINT32 value=0;memcpy(&value,capture_files[Kind]+Offset,4);return value;
 }
+#ifdef GU_EXACT_FIXTURE
+#define main preflight_fixture_main
+#endif
 int main(void) {
   ga107_setup(0xa1,0x00050011);CHECK(ga107_run()==EFI_NOT_READY);
   CHECK(strstr(report_text,"BUILD MODE: GA107 DIAGNOSTIC PREFLIGHT"));
@@ -168,14 +188,14 @@ int main(void) {
     if(offset==0x82381c && value==0x03000062U)ss0=TRUE;
     if(offset==0x1183a4 && value==0x1800U)memory=TRUE;
     if(offset==0x625f04 && value==0x1U)vga=TRUE;
-    if(offset==0x1fa830 && value==0x1800000U)mmu_hi=TRUE;
+    if(offset==0x1fa830 && value==0x16ffff0U)mmu_hi=TRUE;
     if(offset==0x823818 && value==0xaU)readout=TRUE;
   }
   CHECK(ss0 && memory && vga && mmu_hi && readout);
   /* Same arithmetic the kernel runs in unlock_transaction_layout: VGA base at
      the top of usable FB, top-locked MMU at the last MiB, 128 KiB WPR end. */
   CHECK(strstr(report_text,"GA107 layout estimate: fb_mb=0x1800 vga=0x1 vga_base=0x17ff00000 "
-    "mmu_plm=0x45cb8f mmu_lo=0x17ff000 mmu_hi=0x1800000 mmu_valid=1 mmu_constrain=0 "
+    "mmu_plm=0x45cb8f mmu_lo=0x100000 mmu_hi=0x16ffff0 mmu_valid=0 mmu_constrain=0 "
     "wpr_end=0x17ff00000 frts=0x17fe00000"));
   UINT32 probe=0;
   CHECK(!EFI_ERROR(GuRead32Optional(0x82381c,&probe)) && probe==0x03000062U);
@@ -305,7 +325,7 @@ int main(void) {
 
   /* The MMU lock only constrains the reservation when its high end is the FB
      top; when it starts below the VGA base it lowers wpr_end and FRTS. */
-  ga107_setup(0xa1,0x00050011);registers[0x1fa82c/4]=0x17ef000U;
+  ga107_setup(0xa1,0x00050011);registers[0x1fa82c/4]=0x17ef000U;registers[0x1fa830/4]=0x1800000U;
   CHECK(ga107_run()==EFI_NOT_READY);
   CHECK(strstr(report_text,"mmu_valid=1 mmu_constrain=1 wpr_end=0x17ef00000 frts=0x17ee00000"));
   dispose_host_fixture();
