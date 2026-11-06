@@ -120,11 +120,14 @@ int main(void) {
   CHECK(strstr(report_text,"CHECK stage=firmware-tables status=0"));
   CHECK(strstr(report_text,"CHECK stage=full-capture status=0"));
   CHECK(strstr(report_text,"GA107 firmware tables: entries=2 acpi_rsdp=1 smbios3=1"));
-  CHECK(strstr(report_text,"GA107 ACPI: tables=3 bytes=420 entry=XSDP"));
-  CHECK(strstr(report_text,"GA107 ACPI file: name=ACPI.BIN bytes=420 status=0"));
-  CHECK(capture_bytes[CAP_ACPI]==420 && !memcmp(capture_files[CAP_ACPI],"GUACPI01",8));
+  CHECK(strstr(report_text,"GA107 ACPI: tables=5 bytes=772 entry=XSDP"));
+  CHECK(strstr(report_text,"GA107 ACPI extras: dsdt=1 facs=1"));
+  CHECK(strstr(report_text,"GA107 ACPI file: name=ACPI.BIN bytes=772 status=0"));
+  CHECK(capture_bytes[CAP_ACPI]==772 && !memcmp(capture_files[CAP_ACPI],"GUACPI01",8));
+  CHECK(contains(capture_files[CAP_ACPI],capture_bytes[CAP_ACPI],"XSDT"));
   CHECK(contains(capture_files[CAP_ACPI],capture_bytes[CAP_ACPI],"FACP"));
   CHECK(contains(capture_files[CAP_ACPI],capture_bytes[CAP_ACPI],"DSDT"));
+  CHECK(contains(capture_files[CAP_ACPI],capture_bytes[CAP_ACPI],"FACS"));
   CHECK(strstr(report_text,"GA107 SMBIOS: source=SMBIOS3 major=3 minor=2 structures=2 bytes=40"));
   CHECK(strstr(report_text,"GA107 SMBIOS file: name=SMBIOS.BIN bytes=60 status=0"));
   CHECK(capture_bytes[CAP_SMBIOS]==60 && !memcmp(capture_files[CAP_SMBIOS],"GUSMBIOS",8));
@@ -229,11 +232,24 @@ int main(void) {
   ga107_bar_len=0x1000000;dispose_host_fixture();
   puts("PASS GA107 rejects an aperture too small for the PROM window without reading it");
 
+  /* A real XSDT can carry more than the old 33-entry cap. Capture must keep
+     every entry within its byte budget instead of silently truncating. */
+  acpi_extra_ssdts=40;ga107_setup(0xa1,0x00050011);CHECK(ga107_run()==EFI_NOT_READY);
+  CHECK(strstr(report_text,"GA107 ACPI: tables=45 bytes=4292 entry=XSDP"));
+  CHECK(strstr(report_text,"GA107 ACPI extras: dsdt=1 facs=1"));
+  CHECK(strstr(report_text,"GA107 ACPI file: name=ACPI.BIN bytes=4292 status=0"));
+  CHECK(capture_bytes[CAP_ACPI]==4292 && capture_dword(CAP_ACPI,8)==45);
+  CHECK(contains(capture_files[CAP_ACPI],capture_bytes[CAP_ACPI],"SSDT"));
+  acpi_extra_ssdts=0;
+  dispose_host_fixture();
+  puts("PASS GA107 keeps every ACPI table past the old cap");
+
   /* Firmware without ACPI/SMBIOS configuration tables still produces
      self-describing, empty capture files and does not fail the run. */
   ga107_setup(0xa1,0x00050011);st.NumberOfTableEntries=0;CHECK(ga107_run()==EFI_NOT_READY);
   CHECK(strstr(report_text,"GA107 firmware tables: entries=0 acpi_rsdp=0 smbios3=0"));
   CHECK(strstr(report_text,"GA107 ACPI: tables=0 bytes=16 entry=none"));
+  CHECK(strstr(report_text,"GA107 ACPI extras: dsdt=0 facs=0"));
   CHECK(strstr(report_text,"GA107 ACPI file: name=ACPI.BIN bytes=16 status=0"));
   CHECK(strstr(report_text,"GA107 SMBIOS: source=none major=0 minor=0 structures=0 bytes=0"));
   CHECK(strstr(report_text,"GA107 SMBIOS file: name=SMBIOS.BIN bytes=20 status=0"));

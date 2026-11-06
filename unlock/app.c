@@ -495,6 +495,8 @@ static VOID LogPromImages(const UINT8 *Prom,UINTN Size) {
    a missing ACPI/SMBIOS table, an EDID-less panel or an unreadable register is
    recorded in REPORT.TXT instead of aborting the diagnostic. */
 #define GU_CAPTURE_MAX_BYTES (1024*1024)
+#define GU_ACPI_MAX_BYTES (2*1024*1024)
+#define GU_ACPI_MAX_TABLES 64
 static const UINT32 MmioAllowlist[]={
   0x00000000U,0x00000004U,0x00110100U,0x00110118U,0x00118128U,0x00118234U,
   0x001183a4U,0x001fa828U,0x00823804U,0x0082381cU,0x00823820U
@@ -519,7 +521,7 @@ static VOID *ConfigTable(EFI_GUID *Guid) {
 }
 typedef struct {UINT32 Signature,Length;const UINT8 *Data;} GU_CAPTURE_TABLE;
 static EFI_STATUS CaptureAcpi(VOID) {
-  GU_CAPTURE_TABLE items[33];UINTN count=0;UINTN used=16;
+  GU_CAPTURE_TABLE items[GU_ACPI_MAX_TABLES];UINTN count=0;UINTN used=16;
   const UINT8 *rsdp=ConfigTable(&AcpiGuid),*xsdt=NULL;
   BOOLEAN xsdp=FALSE;const char *entry="none";
   if(rsdp && !memcmp(rsdp,"RSD PTR ",8) && Load32(rsdp+20)>=36 && Load32(rsdp+20)<=4096) {
@@ -539,20 +541,64 @@ static EFI_STATUS CaptureAcpi(VOID) {
   if(xsdt && PrintableSignature(xsdt)) {
     UINT32 length=Load32(xsdt+4);
     BOOLEAN extended=!memcmp(xsdt,"XSDT",4);
-    if((extended || !memcmp(xsdt,"RSDT",4)) && length>=36 && length<=GU_CAPTURE_MAX_BYTES) {
+    if((extended || !memcmp(xsdt,"RSDT",4)) && length>=36 && length<=GU_ACPI_MAX_BYTES) {
       UINTN stride=extended?8:4,available=(length-36)/stride;
-      for(UINTN i=0;i<available && count<33;i++) {
+      UINTN needed=16+((length+3)&~(UINTN)3);
+      if(count<GU_ACPI_MAX_TABLES && used+needed<=GU_ACPI_MAX_BYTES) {
+        items[count].Signature=Load32(xsdt);items[count].Length=length;items[count].Data=xsdt;
+        used+=needed;count++;
+      }
+      for(UINTN i=0;i<available && count<GU_ACPI_MAX_TABLES;i++) {
         const UINT8 *slot=xsdt+36+i*stride;
         UINT64 address=extended?Load64(slot):(UINT64)Load32(slot);
         if(!address)continue;
         const UINT8 *table=(const UINT8 *)(UINTN)address;
         if(!PrintableSignature(table))continue;
         UINT32 table_length=Load32(table+4);
-        if(table_length<36 || table_length>GU_CAPTURE_MAX_BYTES)continue;
-        UINTN needed=16+((table_length+3)&~(UINTN)3);
-        if(used+needed>GU_CAPTURE_MAX_BYTES)break;
+        if(table_length<36 || table_length>GU_ACPI_MAX_BYTES)continue;
+        BOOLEAN seen=FALSE;
+        for(UINTN j=0;j<count;j++)if(items[j].Data==table)seen=TRUE;
+        if(seen)continue;
+        needed=16+((table_length+3)&~(UINTN)3);
+        if(used+needed>GU_ACPI_MAX_BYTES)break;
         items[count].Signature=Load32(table);items[count].Length=table_length;items[count].Data=table;
         used+=needed;count++;
+      }
+    }
+  }
+  /* The FACP, not the XSDT, points at the DSDT and FACS: follow both so the
+     capture carries the tables the OS would actually consume. */
+  UINTN dsdt=0,facs=0;
+  const UINT8 *facp=NULL;
+  for(UINTN i=0;i<count;i++)if(!memcmp(&items[i].Signature,"FACP",4))facp=items[i].Data;
+  if(facp) {
+    UINT32 facp_length=Load32(facp+4);
+    UINT64 dsdt_address=0,facs_address=0;
+    if(facp_length>=148){dsdt_address=Load64(facp+140);facs_address=Load64(facp+132);}
+    if(!dsdt_address && facp_length>=44)dsdt_address=Load32(facp+40);
+    if(!facs_address && facp_length>=40)facs_address=Load32(facp+36);
+    const UINT8 *dsdt_ptr=dsdt_address?(const UINT8 *)(UINTN)dsdt_address:NULL;
+    const UINT8 *facs_ptr=facs_address?(const UINT8 *)(UINTN)facs_address:NULL;
+    if(dsdt_ptr && !memcmp(dsdt_ptr,"DSDT",4)) {
+      UINT32 dsdt_length=Load32(dsdt_ptr+4);
+      UINTN needed=16+((dsdt_length+3)&~(UINTN)3);
+      BOOLEAN seen=FALSE;
+      for(UINTN i=0;i<count;i++)if(items[i].Data==dsdt_ptr)seen=TRUE;
+      if(!seen && dsdt_length>=36 && dsdt_length<=GU_ACPI_MAX_BYTES &&
+         count<GU_ACPI_MAX_TABLES && used+needed<=GU_ACPI_MAX_BYTES) {
+        items[count].Signature=Load32(dsdt_ptr);items[count].Length=dsdt_length;items[count].Data=dsdt_ptr;
+        used+=needed;count++;dsdt=1;
+      }
+    }
+    if(facs_ptr && !memcmp(facs_ptr,"FACS",4)) {
+      UINT32 facs_length=Load32(facs_ptr+4);
+      UINTN needed=16+((facs_length+3)&~(UINTN)3);
+      BOOLEAN seen=FALSE;
+      for(UINTN i=0;i<count;i++)if(items[i].Data==facs_ptr)seen=TRUE;
+      if(!seen && facs_length>=64 && facs_length<=4096 &&
+         count<GU_ACPI_MAX_TABLES && used+needed<=GU_ACPI_MAX_BYTES) {
+        items[count].Signature=Load32(facs_ptr);items[count].Length=facs_length;items[count].Data=facs_ptr;
+        used+=needed;count++;facs=1;
       }
     }
   }
@@ -569,6 +615,7 @@ static EFI_STATUS CaptureAcpi(VOID) {
     offset+=(items[i].Length+3)&~(UINTN)3;
   }
   GuLog("GA107 ACPI: tables=%u bytes=%u entry=%s\n",(unsigned)count,(unsigned)size,entry);
+  GuLog("GA107 ACPI extras: dsdt=%u facs=%u\n",(unsigned)dsdt,(unsigned)facs);
   EFI_STATUS wrote=GuIoWriteFile(L"ACPI.BIN",file,size);
   GuFree(file);
   GuLog("GA107 ACPI file: name=ACPI.BIN bytes=%u status=%#llx\n",(unsigned)size,(unsigned long long)wrote);

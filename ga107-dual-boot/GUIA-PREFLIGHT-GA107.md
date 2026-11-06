@@ -23,8 +23,8 @@ binários: `PROM.BIN` (janela de 1 MiB da PROM), `ACPI.BIN`, `SMBIOS.BIN`,
 Get-FileHash 'C:\Users\bruno\Desktop\unlockGPU\unlock\build\ga107\RTX3050-6GB-LAPTOP-PREFLIGHT.EFI' -Algorithm SHA256
 ```
 
-Esperado: `DD4657302C560367B02F8BB2FAAEC52799DDCD6CFD12D2AF1B5618AECFE8C069`
-(66.048 bytes). Se o hash não bater, recompile com `build.ps1 -Gpu GA107-25EC`
+Esperado: `CFAF53BEBC3E162F10D191A984D08977E41EB1CB53232EB128049FC3A52127AD`
+(67.072 bytes). Se o hash não bater, recompile com `build.ps1 -Gpu GA107-25EC`
 antes de continuar. (O hash muda a cada mudança de código; o valor acima é
 apenas a referência do build em que a captura ampliada entrou.)
 
@@ -146,7 +146,8 @@ tentativa de unlock ocorreu.
 | `BUILD MODE: GA107 DIAGNOSTIC PREFLIGHT ...` | confirma o alvo compilado | descarta binário trocado |
 | `GA107 SecureBoot query: status=... value=... bytes=...` | estado do Secure Boot durante o boot | contexto do firmware |
 | `GA107 firmware tables: entries=... acpi_rsdp=... smbios3=...` | quantas configuration tables o firmware expôs | base das capturas ACPI/SMBIOS |
-| `GA107 ACPI: tables=... bytes=... entry=XSDP\|RSDP\|none` | RSDP + XSDT/RSDT e tabelas encontradas (até 33) | mapa ACPI do firmware |
+| `GA107 ACPI: tables=... bytes=... entry=XSDP\|RSDP\|none` | RSDP + XSDT/RSDT e tabelas encontradas (até 64 registros, 2 MiB) | mapa ACPI do firmware |
+| `GA107 ACPI extras: dsdt=... facs=...` | DSDT/FACS seguidas a partir do FACP | fecha o namespace ACPI |
 | `GA107 ACPI file: name=ACPI.BIN bytes=... status=...` | grava a captura ACPI em `RUNnn/ACPI.BIN` | análise offline |
 | `GA107 SMBIOS: source=SMBIOS3\|SMBIOS2\|none major=... minor=... structures=... bytes=...` | entrada SMBIOS e tabela caminhada até o fim real | identificação de placa/firmware |
 | `GA107 SMBIOS file: name=SMBIOS.BIN bytes=... status=...` | grava a tabela SMBIOS em `RUNnn/SMBIOS.BIN` | análise offline |
@@ -325,7 +326,7 @@ captura vazia ainda é um arquivo válido e identificável.
 
 | Arquivo | Layout |
 |---|---|
-| `ACPI.BIN` | `GUACPI01`, u32 nº de tabelas, u32 tamanho total, depois N × {char[4] assinatura, u32 tamanho, u32 offset, u32 reservado} e os payloads alinhados em 4 bytes. Inclui o próprio RSDP/XSDP e até 33 tabelas (XSDT/RSDT), com teto de 1 MiB. |
+| `ACPI.BIN` | `GUACPI01`, u32 nº de registros, u32 tamanho total, depois N × {char[4] assinatura, u32 tamanho, u32 offset, u32 reservado} e os payloads alinhados em 4 bytes. Inclui o RSDP, o próprio XSDT/RSDT, as tabelas que ele aponta, e o DSDT/FACS referenciados pelo FACP (campos estendidos de 64 bits, com fallback para os de 32 bits). Até 64 registros e 2 MiB. |
 | `SMBIOS.BIN` | `GUSMBIOS`, u8 fonte (0 nenhuma, 2 SMBIOS 2.x, 3 SMBIOS3), u8 major, u8 minor, u8 reservado, u32 tamanho da tabela, u32 nº de estruturas, tabela crua. O fim é achado caminhando as estruturas até a type 127, não o tamanho máximo do entry point. |
 | `EDID.BIN` | `GUEDID01`, u32 nº de registros, u32 reservado, N × {u32 fonte (1 ativo, 0 descoberto), u32 tamanho, u32 offset}, payloads seguidos. Até 4 EDIDs de 128–4096 bytes, cada um começando em `00 FF FF FF FF FF FF 00`. |
 | `CONFIG.BIN` | Exatamente 4096 bytes crus de config space. `valid=` no relatório diz quantos bytes foram lidos antes do primeiro erro (a leitura para ali, o resto fica zero). |

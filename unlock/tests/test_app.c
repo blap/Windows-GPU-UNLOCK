@@ -97,9 +97,12 @@ static UINT8 capture_files[16][8192];
 static UINTN capture_bytes[16];
 static GU_ASSET originals[5];
 static UINT32 captured_config[64];
-/* Synthetic firmware tables: RSDP -> XSDT -> {FACP, DSDT} and one SMBIOS3
+/* Synthetic firmware tables: RSDP -> XSDT -> {FACP, SSDT...}, with the FACP
+   pointing at the DSDT and FACS the way real firmware does, plus one SMBIOS3
    entry point with a BIOS structure and end-of-table marker. */
-static UINT8 acpi_rsdp[36],acpi_xsdt[36+16],acpi_facp[64],acpi_dsdt[256];
+static UINT8 acpi_rsdp[36],acpi_xsdt[36+48*8],acpi_facp[276],acpi_dsdt[256],acpi_facs[64];
+static UINT8 acpi_ssdt[48][64];
+static UINTN acpi_extra_ssdts;
 static UINT8 smbios_eps[24],smbios_table[64];
 static EFI_CONFIGURATION_TABLE config_tables[2];
 static EFI_EDID_ACTIVE_PROTOCOL edid_active[2];
@@ -429,15 +432,28 @@ static void put64le(UINT8 *p,UINT64 v){memcpy(p,&v,8);}
 static void build_firmware_tables(void) {
   memset(acpi_rsdp,0,sizeof(acpi_rsdp));memset(acpi_xsdt,0,sizeof(acpi_xsdt));
   memset(acpi_facp,0,sizeof(acpi_facp));memset(acpi_dsdt,0,sizeof(acpi_dsdt));
+  memset(acpi_facs,0,sizeof(acpi_facs));
+  for(UINTN i=0;i<sizeof(acpi_ssdt)/sizeof(acpi_ssdt[0]);i++) {
+    memset(acpi_ssdt[i],0,sizeof(acpi_ssdt[i]));
+    memcpy(acpi_ssdt[i],"SSDT",4);put32le(acpi_ssdt[i]+4,sizeof(acpi_ssdt[i]));
+    acpi_ssdt[i][8]=2;acpi_ssdt[i][36]=(UINT8)(i+1);
+  }
   memcpy(acpi_rsdp,"RSD PTR ",8);acpi_rsdp[15]=2;
   put32le(acpi_rsdp+16,(UINT32)(UINTN)acpi_xsdt);
   put32le(acpi_rsdp+20,sizeof(acpi_rsdp));
   put64le(acpi_rsdp+24,(UINT64)(UINTN)acpi_xsdt);
-  memcpy(acpi_xsdt,"XSDT",4);put32le(acpi_xsdt+4,sizeof(acpi_xsdt));acpi_xsdt[8]=1;
+  UINTN entries=1+acpi_extra_ssdts;
+  if(entries>sizeof(acpi_ssdt)/sizeof(acpi_ssdt[0]))entries=sizeof(acpi_ssdt)/sizeof(acpi_ssdt[0]);
+  memcpy(acpi_xsdt,"XSDT",4);put32le(acpi_xsdt+4,(UINT32)(36+entries*8));acpi_xsdt[8]=1;
   put64le(acpi_xsdt+36,(UINT64)(UINTN)acpi_facp);
-  put64le(acpi_xsdt+44,(UINT64)(UINTN)acpi_dsdt);
+  for(UINTN i=1;i<entries;i++)put64le(acpi_xsdt+36+i*8,(UINT64)(UINTN)acpi_ssdt[i-1]);
   memcpy(acpi_facp,"FACP",4);put32le(acpi_facp+4,sizeof(acpi_facp));acpi_facp[8]=6;
+  /* Extended 64-bit pointers only; the legacy 32-bit fields stay zero so the
+     fallback path cannot mask a missing X_DSDT/X_FIRMWARE_CTRL read. */
+  put64le(acpi_facp+132,(UINT64)(UINTN)acpi_facs);
+  put64le(acpi_facp+140,(UINT64)(UINTN)acpi_dsdt);
   memcpy(acpi_dsdt,"DSDT",4);put32le(acpi_dsdt+4,sizeof(acpi_dsdt));acpi_dsdt[8]=2;
+  memcpy(acpi_facs,"FACS",4);put32le(acpi_facs+4,sizeof(acpi_facs));
   memset(smbios_table,0,sizeof(smbios_table));
   smbios_table[0]=0;smbios_table[1]=0x12;smbios_table[2]=0;smbios_table[3]=1;
   memcpy(smbios_table+0x12,"Fixture Vendor",14);

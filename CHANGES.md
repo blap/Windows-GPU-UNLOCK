@@ -66,6 +66,15 @@
   `full-capture` still passes and only log/file I/O failure fails the run.
   Explicit exclusions: fuse block, PMU/clock/thermal, BAR1/BAR3, PROM beyond
   the 1 MiB window, and any write, reset, FLR, DMA or driver release.
+- Complete the ACPI walk after the first full hardware capture hit the old
+  record cap exactly at 33. `ACPI.BIN` now also includes the XSDT/RSDT itself
+  and follows the FACP's `X_DSDT`/`X_FIRMWARE_CTRL` pointers (with the 32-bit
+  fields as fallback) to capture the DSDT and FACS, which are not listed in the
+  XSDT. The record cap rises to 64 and the ACPI budget to 2 MiB; entries are
+  deduplicated by address and a new `GA107 ACPI extras: dsdt=... facs=...`
+  line states whether both were included. The host fixture now mirrors real
+  firmware (FACP points at DSDT/FACS, legacy fields zeroed) and asserts 45
+  records are kept, so the old 33-entry truncation cannot return silently.
 
 ## Unreleased — preserve captured state in host qualification fixtures
 
