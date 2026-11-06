@@ -1,5 +1,48 @@
 # Changes
 
+## Unreleased — opt-in GA107 experimental write profile (hardware untested)
+
+- Add `GU_EXPERIMENTAL_GA107`, an opt-in compile-time target for the RTX 3050
+  6GB Laptop (`10de:25ec`, subsystem `17aa:3d06`). The default GA107 build
+  still selects `GU_PREFLIGHT_ONLY` and has no write path; experimental GPU
+  defines, host write tests, fixed stock selectors and `-ExperimentalUnlock`
+  remain rejected for GA107 unless the explicit switch is used. The new switch
+  requires `-Gpu GA107-25EC`, an `entryLatchedSs1*` policy and no other
+  experimental profile.
+- Provide two entry-latched policies because this board's `SS0`/`SS1` differ
+  between boots: `entryLatchedSs1Preserve` writes only the `SS0=0x88888888`
+  target, and `entryLatchedSs1Full` performs one guarded `SS1=0x8` write.
+  `SS0`/`SS1` are latched from the first fully validated cold read; every later
+  check must match exactly, and rechecks run after ownership, manual `U` and
+  driver release. The latch rejects zero, `0xffffffff`, `0xbadf…`,
+  `0x88888888` and `SS1>0xf`.
+- Gate every write on the exact card state measured by the read-only RUN06
+  capture: target identity/subsystem/class, BAR0, display topology (one GOP
+  parented to the target plus at most one pathless console shadow), the pinned
+  1 MiB PROM SHA-256 `875f0608…59cce`, chip `0xb77000a1`, memory `0x1800`, GFW
+  `0x8b8f/0x3ff/0x10`, `WPR2_HI=0` and PLM `0xffffff8f`. The five 610.43.03
+  assets remain length- and SHA-256-pinned and are loaded only after all
+  read-only checks.
+- `build.ps1 -Gpu GA107-25EC -ExperimentalGA107 -StockProfile …` emits
+  `build/ga107-experimental/<profile>/RTX3050-EXPERIMENTAL-<profile>.EFI` with
+  a manifest recording the pinned PROM, exact-chip expectations, manual `U`
+  confirmation and the selected SS1 policy. `test-all.ps1` adds the matching
+  host suite, which loads the actual RUN06 PROM by default.
+- Add `tests/test_ga107_experimental.c`: it parses the real PROM (FWSEC
+  geometry, FRTS patch at `0x17fe00000`, signature selection), rejects cold
+  mutations, invalid `SS0`/`SS1` and a wrong PROM hash before side effects,
+  exercises the production display gate and manual `U`/Esc/30-second timeout,
+  rejects selector transitions at `U` and at driver handoff, and (when the
+  five assets are present) replays twelve app/transaction modes with the real
+  core and simulated firmware I/O. Without the assets the suite reports
+  `PARTIAL`/`BLOCKED` and does not claim a transaction replay.
+- Document `ga107-dual-boot/GUIA-EXPERIMENTAL-GA107.md` (build, USB layout,
+  assets, checked preconditions, risks, recovery) and update the GA107 README
+  and preflight guide. The default artifact stays read-only; no hardware
+  execution of the write build is included, the unlock effect remains
+  unverified, and compatibility of the shared GA102/GA10x assets with GA107 is
+  not established. The unlock is volatile and writes nothing to the VBIOS.
+
 ## Unreleased — GA107 `10de:25ec` read-only diagnostic target
 
 - Add `GU_GA107_25EC`, a compile-time target for the RTX 3050 6GB Laptop

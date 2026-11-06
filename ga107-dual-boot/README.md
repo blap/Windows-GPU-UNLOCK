@@ -33,6 +33,7 @@ ga107-dual-boot/
   README.md                        este arquivo
   GUIA-DUALBOOT-GA107.md           passo a passo completo
   GUIA-PREFLIGHT-GA107.md          boot do diagnóstico UEFI read-only e REPORT.TXT
+  GUIA-EXPERIMENTAL-GA107.md       perfil de escrita opt-in, riscos e recuperação
   patches/ga107-25ec.patch         patch GA107 para o Zagitta/gpu-unlock
   scripts/build-gpu-unlock.sh      instala deps, clona, aplica patch, builda e instala
   scripts/configure-grub.sh        adiciona a cmdline no GRUB (com backup)
@@ -110,8 +111,37 @@ Para executar no notebook:
 Passo a passo completo (pendrive, BIOS, BitLocker, o que cada linha do
 relatório significa e o que enviar): [GUIA-PREFLIGHT-GA107.md](GUIA-PREFLIGHT-GA107.md).
 
-O caminho de escrita continua inexistente para GA107: os defines de unlock
-experimental e de write-test são rejeitados na compilação e nos scripts.
+O artefato padrão continua sem caminho de escrita: os defines de unlock
+experimental e de write-test são rejeitados no build padrão, e o perfil opt-in
+só é habilitado com o switch explícito abaixo.
+
+## Perfil experimental de escrita (opt-in, hardware não testado)
+
+Existe um alvo experimental que compila o caminho de escrita para este
+`10de:25ec`. Ele **não** é o padrão, exige Secure Boot desligado, PROM pinada,
+assets `610.43.03` e confirmação manual `U`:
+
+```powershell
+cd C:\Users\bruno\Desktop\unlockGPU\unlock
+.\build.ps1 -Gpu GA107-25EC -ExperimentalGA107 `
+  -StockProfile entryLatchedSs1Full `
+  -Clang '.\tools\clang-gcc.cmd' `
+  -LldLink 'C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/Llvm/x64/bin/lld-link.exe'
+```
+
+Políticas: `entryLatchedSs1Preserve` (não escreve `SS1`) ou
+`entryLatchedSs1Full` (`SS1`→`0x8` com uma escrita guardada); ambas usam
+`SS0=0x88888888` e travam o par `SS0`/`SS1` da entrada. Saída em
+`build/ga107-experimental/<perfil>/RTX3050-EXPERIMENTAL-<perfil>.EFI`.
+
+> **Não foi executado em hardware.** Os testes host usam o PROM real da RUN06
+> com toda a E/S simulada; não provam que o silício aceita a transação. Os
+> assets são do GA102/GA10x e a compatibilidade com o GA107 não foi verificada.
+> O painel está na dGPU (sem fallback de iGPU), então o release do driver pode
+> apagar a tela. O efeito é volátil e a persistência no Windows é desconhecida.
+> Leia [GUIA-EXPERIMENTAL-GA107.md](GUIA-EXPERIMENTAL-GA107.md) antes de
+> considerar rodar; sem aceitar esses riscos, use o diagnóstico read-only ou a
+> rota Linux.
 
 ## O que esperar
 

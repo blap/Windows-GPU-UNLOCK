@@ -296,37 +296,40 @@ Comparar esse valor com o "stock GA102" não classifica nada: são placas e
 firmwares diferentes, e o próprio GA102 aparece com dois valores no repo.
 Qualquer perfil baseado em valor fixo de SS0 seria rejeitado nesta máquina.
 
-### 6.4 Por que não existe caminho de escrita seguro hoje
+### 6.4 Por que o artefato padrão não tem caminho de escrita
 
-Não é só uma escolha conservadora — o artefato GA107 não tem caminho de escrita:
+Não é só uma escolha conservadora — o build padrão do GA107 não tem caminho de
+escrita:
 
-- `build.ps1` recusa `-ExperimentalUnlock`/`-StockProfile` com `Gpu=GA107-25EC`.
-- `port.h:49-62` força `GU_PREFLIGHT_ONLY=1` e gera `#error` se GA107 aparecer
-  com `GU_EXPERIMENTAL_3090` ou `GU_HOST_WRITE_TEST`; `GuWrite32` retorna antes
-  de qualquer `Mem.Write`.
+- `build.ps1` recusa `-ExperimentalUnlock`/`-StockProfile` com
+  `Gpu=GA107-25EC`; o caminho de escrita só existe com `-ExperimentalGA107`
+  explícito (seção 6.7).
+- `port.h:71-89` força `GU_PREFLIGHT_ONLY=1` no build padrão e gera `#error` se
+  GA107 aparecer com `GU_EXPERIMENTAL_3090` ou `GU_HOST_WRITE_TEST`;
+  `GuWrite32` retorna antes de qualquer `Mem.Write`.
 - `ColdCheck` retorna `EFI_NOT_READY` para GA107 antes de verificar perfil, e
   `Gu.profile_verified` permanece falso; todo guard de escrita exige esse bit.
-- O PROM do GA107 é `pinned=0` (sem hash revisado), então `Gu.prom_verified`
-  nunca fica verdadeiro.
+- No build read-only o PROM do GA107 tem `pinned=0` (apenas captura, sem hash
+  revisado fixado no artefato), então `Gu.prom_verified` nunca fica verdadeiro.
 
-Mesmo que esses guardas fossem afrouxados, faltaria a evidência que o caminho
-experimental usa nas placas desktop:
+O perfil opt-in da seção 6.7 afrouxa esses guardas **somente** com o switch
+explícito, mas continua faltando a evidência que o caminho desktop usa:
 
 1. layout de firmware da GA107 — a ponta já foi medida na RUN06
-   (`wpr_end=0x17ff00000`, `frts=0x17fe00000`, seção 6.5); faltam as faixas
-   seguintes (`boot`/`gsp`/`heap`/`nonwpr`), que dependem do tamanho do booter
-   lido do ROM, e não do MMIO do boot frio;
+   (`wpr_end=0x17ff00000`, `frts=0x17fe00000`, seção 6.5); faltam confirmar em
+   hardware as faixas seguintes (`boot`/`gsp`/`heap`/`nonwpr`), que dependem do
+   tamanho do booter lido do ROM, e o patch de FRTS no silício;
 2. endereço de patch de FRTS e tamanho de WPR2 — o parser do ROM já acha o
    descritor FWSEC v3 e a assinatura da versão de fuse; falta confirmar em
    hardware que o FWSEC grava `wpr_lo=0x17fe000`/`hi=0x17ff000` e sai com
    scratch sem erro;
-3. comportamento de FLR validado neste notebook híbrido (painel pela iGPU/mux);
+3. comportamento de FLR validado neste notebook híbrido (painel pela dGPU/mux);
 4. procedimento de recuperação caso o GFW não volte — no desktop um power cycle
    resolve; num notebook a bateria é interna.
 
-Nada disso se obtém sem mais leituras e sem risco, e nenhuma delas é necessária
-para responder à pergunta original (a iGPU reativa e o hardware está saudável).
-O alvo segue read-only.
+Nada disso se obtém sem mais leituras e sem risco. Por isso o alvo padrão segue
+read-only; o perfil experimental é opt-in, não foi executado em hardware e está
+documentado em [GUIA-EXPERIMENTAL-GA107.md](GUIA-EXPERIMENTAL-GA107.md).
 
 ### 6.5 Layout de firmware medido no hardware (RUN06)
 
@@ -391,6 +394,27 @@ Ordem dos estágios: `firmware-tables` roda logo após `secure-boot`, antes do
 `target` (são caminhadas em RAM do firmware); `full-capture` roda depois de
 `bar0`, porque a allowlist de MMIO exige o tamanho descoberto do BAR, e antes
 de `prom`, que continua sendo a última leitura da GPU.
+
+### 6.7 Perfil experimental de escrita (opt-in)
+
+Além do diagnóstico read-only, existe um alvo experimental que compila o
+caminho de escrita para esta placa. Ele **não** é produzido pelo build padrão e
+exige o switch explícito:
+
+```powershell
+.\build.ps1 -Gpu GA107-25EC -ExperimentalGA107 -StockProfile entryLatchedSs1Full
+```
+
+Saída em `build/ga107-experimental/<perfil>/RTX3050-EXPERIMENTAL-<perfil>.EFI`.
+As políticas são `entryLatchedSs1Preserve` e `entryLatchedSs1Full`; ambas
+travam o par `SS0`/`SS1` da entrada, usam `SS0=0x88888888` e só armam depois de
+PROM pinada, assets verificados e confirmação manual `U`. O procedimento, os
+assets, os riscos e a recuperação estão em
+[GUIA-EXPERIMENTAL-GA107.md](GUIA-EXPERIMENTAL-GA107.md).
+
+Nenhum build experimental foi executado em hardware; os testes host usam o
+PROM real da RUN06 com a E/S de firmware simulada. O artefato padrão deste guia
+continua read-only.
 
 ## 7. O que enviar de volta
 
