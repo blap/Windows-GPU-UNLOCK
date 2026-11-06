@@ -269,6 +269,8 @@ Não são bit de trava, ID de chip nem valor estável:
 |---|---|---|---|
 | este notebook, RUN00 | `0xb77000a1` | `0x74747025` | `6` |
 | este notebook, RUN03 | `0xb77000a1` | `0x74747021` | `6` |
+| este notebook, RUN04 | `0xb77000a1` | `0x74747021` | `7` |
+| este notebook, RUN05 | `0xb77000a1` | `0x74747025` | `6` |
 | 3090 (perfis stock do repo) | `0xb72000a1` | `0x03100062` / `0x03000062` | — |
 | 3090 (B550M) | `0xb72000a1` | `0x01320155` | `6` |
 | 3090 Ti (B660M) | `0xb72000a1` | `0x02165162` | `7` |
