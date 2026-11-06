@@ -189,6 +189,48 @@ Se o BIOS estiver em **Dynamic Graphics** (híbrido), a iGPU aparece em
 256 bytes, emite `GA107 hybrid note: ...` e para antes de BAR0/PROM/MMIO por
 segurança — a captura fria completa precisa do modo **Discrete Graphics**.
 
+### 6.2 Conferir `PROM.BIN` contra um dump do Windows
+
+No Windows, com o driver NVIDIA carregado, salve a VBIOS pelo GPU-Z
+(*Save VBIOS*) e compare com `RUNnn/PROM.BIN` do pendrive:
+
+```bash
+python - <<'PY'
+import hashlib
+prom = r'F:/GA107-PREFLIGHT/RUN03/PROM.BIN'   # ajuste para o RUNnn desejado
+dump = r'F:/GA107-PREFLIGHT/VBIOS/stock.rom'
+p = open(prom, 'rb').read()
+s = open(dump, 'rb').read()
+off = s.find(p[:64])          # deslocamento do mesmo cabeçalho dentro do dump
+n = min(len(p), len(s) - off)
+i = 0
+while i < n and p[i] == s[off+i]: i += 1
+print('offset', hex(off) if off >= 0 else off)
+print('prefixo comum', i, 'de', n)
+print('sha256 janela', hashlib.sha256(p).hexdigest())
+print('sha256 dump  ', hashlib.sha256(s).hexdigest())
+PY
+```
+
+Os dois arquivos **não** têm o mesmo layout e não devem ser comparados pelo
+hash inteiro:
+
+- `PROM.BIN` é a janela crua de 1 MiB a partir de `BAR0+0x300000` e começa no
+  cabeçalho PCI `55 AA` (`VIDEO` em `0x0E`, `IBM VGA Compatible` em `0x1E`,
+  `PCIR` em `0x170` com `10de:25ec`).
+- O dump do GPU-Z começa com `NVGI`, tem 999.424 bytes nesta máquina e embute a
+  mesma janela a partir de `+0x9400`.
+
+Resultado verificado nesta máquina: prefixo comum de **752.128 bytes**, com
+todo `PCIR`/`NPDS`/`NPDE`/`RPR`/`LU`/`UPR` no mesmo deslocamento relativo. As
+únicas divergências (5.691 bytes em 24 faixas, entre `0xB7A00` e `0xEA55C`) são
+metadados `NPDS`/`RPR`/`LIC`/`ULF` que a janela crua lê como flash apagada
+(`0xFF`) e a imagem fornecida pelo driver traz preenchida — diferença de
+caminho de leitura no rabo da ROM, não no código.
+
+Isso mostra que as duas leituras são **consistentes**; não prova que a VBIOS é
+autêntica, porque uma imagem modificada apareceria igual nos dois caminhos.
+
 ## 7. O que enviar de volta
 
 Envie, nesta ordem de importância:

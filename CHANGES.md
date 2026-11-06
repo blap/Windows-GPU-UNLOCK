@@ -35,8 +35,21 @@
   whole-window hash cannot be compared with it directly; the per-offset hash can.
   The window's first 64 bytes are also logged, and the whole window is written to
   `RUNnn/PROM.BIN` (USB file I/O only, no GPU access change) so a mismatch can be
-  analyzed offline. A first hardware run showed the window carries neither the
-  PCI `55AA` nor the `NVGI` signature.
+  analyzed offline.
+- Hardware runs settled the format question. The BAR0+`0x300000` window does
+  start with a valid PCI option-ROM header (`55 AA`, size byte 127 -> 65,024 B,
+  `VIDEO` at `0x0E`, `IBM VGA` at `0x1E`) and carries `PCIR`/`NPDE`/`NVIDIA` but
+  no `NVGI`; the GPU-Z dump is `NVGI`-headed and embeds that same window starting
+  at `+0x9400` (`prom in stock: 37888`). Comparing the two files gives a common
+  prefix of exactly 752,128 bytes and every `PCIR`/`NPDS`/`NPDE`/`RPR`/`LU`/`UPR`
+  structure at the same relative offset, so the earlier "mismatch" was an
+  alignment/container artifact rather than evidence of a modified PROM. The only
+  divergences (5,691 bytes in 24 ranges, all between `0xB7A00` and `0xEA55C`) are
+  `NPDS`/`RPR`/`LIC`/`ULF` metadata that the raw window reads as erased `0xFF`
+  while the driver-supplied image carries it. That is a read-path difference in
+  the ROM tail, not a code difference: this comparison proves the two reads are
+  consistent, not that the image is authentic, so it does not by itself rule out
+  a modified VBIOS that both paths would report identically.
 
 ## Unreleased — preserve captured state in host qualification fixtures
 
