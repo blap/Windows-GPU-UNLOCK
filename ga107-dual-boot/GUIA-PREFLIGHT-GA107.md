@@ -21,8 +21,8 @@ próprio pendrive, e devolve o controle ao firmware.
 Get-FileHash 'C:\Users\bruno\Desktop\unlockGPU\unlock\build\ga107\RTX3050-6GB-LAPTOP-PREFLIGHT.EFI' -Algorithm SHA256
 ```
 
-Esperado: `45293EF7BF10230EC8C47BEC5C65AE70F5F19A4E72858DA6D0089896F20F105A`
-(57.856 bytes). Se o hash não bater, recompile com `build.ps1 -Gpu GA107-25EC`
+Esperado: `581E55EA14F177B2B83FC4DABA11560E56F32D02653CC07A3DE42FB9641128A5`
+(58.368 bytes). Se o hash não bater, recompile com `build.ps1 -Gpu GA107-25EC`
 antes de continuar.
 
 ### 1.2 BitLocker
@@ -179,6 +179,12 @@ pelo lado do firmware:
 
 Nada disso é alterado pelo diagnóstico: o app só lê a enumeração e os caminhos
 de dispositivo.
+
+Se o BIOS estiver em **Dynamic Graphics** (híbrido), a iGPU aparece em
+`PCI display[1]`, mas o firmware deixa a dGPU com o memory decode desligado
+(`command=0`). Nesse estado o app registra identidade, link PCIe e o dump de
+256 bytes, emite `GA107 hybrid note: ...` e para antes de BAR0/PROM/MMIO por
+segurança — a captura fria completa precisa do modo **Discrete Graphics**.
 
 ## 7. O que enviar de volta
 

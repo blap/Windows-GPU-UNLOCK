@@ -193,6 +193,20 @@ static const char *PcieSpeed(UINT32 Code) {
   }
 }
 #endif
+#ifdef GU_GA107_25EC
+/* GuCheckConfig stops at the first structural problem and leaves the capability
+   offsets empty, but the raw config dump is complete. Walk the same read-only
+   chain so the link state is still reported when the dGPU is undecoded. */
+static UINTN FindPcieCap(const UINT32 Config[64]) {
+  UINTN pointer=(UINT8)Config[0x34/4],steps=0;
+  while(pointer && steps++<48 && pointer>=0x40 && pointer<=0xec && !(pointer&3)) {
+    UINT32 dword=Config[pointer/4];
+    if((dword&0xffU)==0x10U)return pointer;
+    pointer=(dword>>8)&0xffU;
+  }
+  return 0;
+}
+#endif
 static EFI_STATUS ConfigCheck(BOOLEAN Save) {
   UINT32 config[64];GU_CAPS caps;UINTN segment,bus,device,function;
   EFI_STATUS status=Gu.pci->GetLocation(Gu.pci,&segment,&bus,&device,&function);
@@ -207,17 +221,21 @@ static EFI_STATUS ConfigCheck(BOOLEAN Save) {
   BOOLEAN valid=checked && !(config[(caps.pcie+8)/4]&0x00200000U);
   GuLog("GA107 identity: revision=%#x bar0=%#x msix_cap=%#x subsystem=%#x\n",
     (unsigned)(config[2]&0xffU),(unsigned)config[0x10/4],(unsigned)caps.msix,(unsigned)config[0x2c/4]);
-  if(caps.pcie) {
+  UINTN pcie=caps.pcie?caps.pcie:FindPcieCap(config);
+  if(pcie && pcie<=0xecU) {
     /* Standard PCIe capability: Link Capabilities at +0x0C, Link Control at
        +0x10 and Link Status at +0x12. Both v1 and v2 layouts keep them here.
        Width fields hold the lane count itself (x1=1, x2=2, x8=8, x16=16), not
        width minus one; the speed field is the encoded generation number. */
-    UINT32 linkCap=config[(caps.pcie+0x0c)/4],linkCtlStatus=config[(caps.pcie+0x10)/4];
+    UINT32 linkCap=config[(pcie+0x0c)/4],linkCtlStatus=config[(pcie+0x10)/4];
     GuLog("GA107 PCIe link: max=%s x%u current=%s x%u (cap=%#x ctl_status=%#x)\n",
       PcieSpeed(linkCap&0xfU),(unsigned)((linkCap>>4)&0x3fU),
       PcieSpeed(linkCtlStatus>>16&0xfU),(unsigned)((linkCtlStatus>>20)&0x3fU),
       linkCap,linkCtlStatus);
   } else GuLogText("GA107 PCIe link: capability missing; link state not captured\n");
+  if(!checked && !(config[1]&2U))
+    GuLog("GA107 hybrid note: firmware left the dGPU memory decode off (command=%#x); BAR0/PROM/MMIO stages are skipped by design and the config dump below is authoritative. Switch to Discrete Graphics for the full cold capture.\n",
+      (unsigned)(config[1]&0xffffU));
 #else
   BOOLEAN valid=checked && config[2]==0x030000a1 && config[0xc8/4]==0x00050011 &&
     config[0x10/4]==GU_BAR0_BASE && !(config[(caps.pcie+8)/4]&0x00200000U);

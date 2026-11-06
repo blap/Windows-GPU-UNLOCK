@@ -24,6 +24,11 @@
   with iGPU presence, the PCI parent BDF of each GOP (panel route source) and
   PMC/GSP straps. The fuse block is deliberately not probed (an unclocked fuse
   read can stall the GPU before the report is flushed); the report states this.
+- Decode PCIe link width as the lane count itself (a hardware run exposed an
+  off-by-one that printed x17/x9 instead of x16/x8). When hybrid firmware leaves
+  the dGPU undecoded, still report identity and link from the raw config, log
+  `GA107 hybrid note`, and skip BAR0/PROM/MMIO by design instead of claiming the
+  PCIe capability is missing.
 
 ## Unreleased — preserve captured state in host qualification fixtures
 

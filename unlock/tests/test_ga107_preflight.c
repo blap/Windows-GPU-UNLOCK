@@ -123,6 +123,19 @@ int main(void) {
   dispose_host_fixture();
   puts("PASS GA107 records a full Resizable BAR aperture above 4 GiB");
 
+  /* Dynamic Graphics leaves the dGPU present but with memory decode off. The
+     capture must still report identity and link from the raw config, name the
+     state, and stop before any BAR0/PROM MMIO. */
+  ga107_setup(0xa1,0x00050011);
+  config[4]=config[5]=0;
+  CHECK(EFI_ERROR(ga107_run()));
+  CHECK(strstr(report_text,"GA107 identity: revision=0xa1"));
+  CHECK(strstr(report_text,"GA107 PCIe link: max=16GT x8"));
+  CHECK(strstr(report_text,"GA107 hybrid note:") && strstr(report_text,"command=0"));
+  CHECK(!strstr(report_text,"GA107 BAR0:") && !strstr(report_text,"GA107 PROM sha256="));
+  dispose_host_fixture();
+  puts("PASS GA107 names an undecoded hybrid GPU and skips MMIO by design");
+
   ga107_setup(0xa1,0x00050011);
   UINT32 wrong=0x250410deU;memcpy(config,&wrong,4);
   CHECK(EFI_ERROR(ga107_run()));
