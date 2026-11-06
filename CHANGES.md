@@ -29,6 +29,10 @@
   the dGPU undecoded, still report identity and link from the raw config, log
   `GA107 hybrid note`, and skip BAR0/PROM/MMIO by design instead of claiming the
   PCIe capability is missing.
+- Locate the `NVGI` image inside the 1 MiB PROM window and log its offset plus a
+  SHA-256 of the bytes from that offset. A VBIOS dumped from Windows does not
+  start with the PCI `55AA` signature and is shorter than the window, so the
+  whole-window hash cannot be compared with it directly; the per-offset hash can.
 
 ## Unreleased — preserve captured state in host qualification fixtures
 

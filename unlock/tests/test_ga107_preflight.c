@@ -63,6 +63,7 @@ static void ga107_setup(UINT32 revision,UINT32 msix) {
   registers[PLM/4]=0xffffff8fU;
   registers[SS0/4]=0x03000062U;
   registers[SS1/4]=6U;
+  memcpy((UINT8 *)registers+0x300000+0x2000,"NVGI",4);
   bs.LocateHandleBuffer=ga107_locate;
   pci.GetBarAttributes=ga107_bar;
   infos[0].HorizontalResolution=infos[0].PixelsPerScanLine=1920;
@@ -83,6 +84,7 @@ int main(void) {
   CHECK(strstr(report_text,"GA107 identity: revision=0xa1"));
   CHECK(strstr(report_text,"base=0x90000000 size=0x1000000"));
   CHECK(strstr(report_text,"GA107 PROM sha256="));
+  CHECK(strstr(report_text,"GA107 PROM image at +0x2000 bytes=1040384 sha256="));
   CHECK(strstr(report_text,"GA107 PROM pinned=0"));
   CHECK(strstr(report_text,"GA107 CAPTURE chip=0xb77000a1 memory=0x1800"));
   CHECK(strstr(report_text,"GA107 SecureBoot query:"));

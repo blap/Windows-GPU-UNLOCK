@@ -462,10 +462,22 @@ static EFI_STATUS ColdCheck(VOID) {
 #endif
 }
 #ifdef GU_GA107_25EC
-static VOID LogSha256(const UINT8 Digest[32]) {
-  static const char hex[]="0123456789abcdef";char text[65];
+static const char *HexSha256(const UINT8 Digest[32]) {
+  static const char hex[]="0123456789abcdef";static char text[65];
   for(UINTN i=0;i<32;i++){text[i*2]=hex[Digest[i]>>4];text[i*2+1]=hex[Digest[i]&15];}
-  text[64]=0;GuLog("GA107 PROM sha256=%s\n",text);
+  text[64]=0;return text;
+}
+/* The driver-facing VBIOS image starts with "NVGI" and need not begin at the
+   first byte of the 1 MiB PROM window. Report every image start with its hash
+   so a dump taken from Windows can be matched byte for byte. */
+static VOID LogPromImages(const UINT8 *Prom,UINTN Size) {
+  for(UINTN i=0;i+4<=Size;i++) {
+    UINT8 digest[32];
+    if(Prom[i]!='N' || Prom[i+1]!='V' || Prom[i+2]!='G' || Prom[i+3]!='I')continue;
+    GuSha256(Prom+i,Size-i,digest);
+    GuLog("GA107 PROM image at +%#x bytes=%u sha256=%s\n",
+      (unsigned)i,(unsigned)(Size-i),HexSha256(digest));
+  }
 }
 #endif
 static EFI_STATUS PromCheck(VOID) {
@@ -476,8 +488,9 @@ static EFI_STATUS PromCheck(VOID) {
 #ifdef GU_GA107_25EC
   UINT8 digest[32];
   if(Gu.fault){GuFree(prom);GuLogText("GA107 PROM read failed; cold capture cannot be trusted.\n");return EFI_DEVICE_ERROR;}
-  GuSha256(prom,1048576,digest);GuFree(prom);
-  LogSha256(digest);
+  GuSha256(prom,1048576,digest);
+  GuLog("GA107 PROM sha256=%s\n",HexSha256(digest));
+  LogPromImages(prom,1048576);GuFree(prom);
   GuLogText("GA107 PROM pinned=0: no reviewed GA107 hash; capture only, write paths remain blocked.\n");
   return GuLogReady()?EFI_SUCCESS:EFI_DEVICE_ERROR;
 #else
