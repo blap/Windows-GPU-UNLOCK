@@ -490,8 +490,16 @@ static EFI_STATUS PromCheck(VOID) {
   if(Gu.fault){GuFree(prom);GuLogText("GA107 PROM read failed; cold capture cannot be trusted.\n");return EFI_DEVICE_ERROR;}
   GuSha256(prom,1048576,digest);
   GuLog("GA107 PROM sha256=%s\n",HexSha256(digest));
-  LogPromImages(prom,1048576);GuFree(prom);
+  for(UINTN i=0;i<64;i+=16) {
+    UINT32 w[4];memcpy(w,(UINT8 *)prom+i,16);
+    GuLog("GA107 PROM[%02x]=%08x %08x %08x %08x\n",(unsigned)i,w[0],w[1],w[2],w[3]);
+  }
+  LogPromImages(prom,1048576);
+  EFI_STATUS wrote=GuIoWriteFile(L"PROM.BIN",prom,1048576);
+  GuFree(prom);
+  GuLog("GA107 PROM image file: name=PROM.BIN bytes=%u status=%#llx\n",(unsigned)1048576,(unsigned long long)wrote);
   GuLogText("GA107 PROM pinned=0: no reviewed GA107 hash; capture only, write paths remain blocked.\n");
+  if(EFI_ERROR(wrote))return wrote;
   return GuLogReady()?EFI_SUCCESS:EFI_DEVICE_ERROR;
 #else
   BOOLEAN good=!Gu.fault && GuHashMatches(prom,1048576,"8ea297373e9e5d3600ff41ad9fae88f2d14c98c017d100669f7333981da673b4");

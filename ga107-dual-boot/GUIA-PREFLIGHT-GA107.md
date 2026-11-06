@@ -21,7 +21,7 @@ próprio pendrive, e devolve o controle ao firmware.
 Get-FileHash 'C:\Users\bruno\Desktop\unlockGPU\unlock\build\ga107\RTX3050-6GB-LAPTOP-PREFLIGHT.EFI' -Algorithm SHA256
 ```
 
-Esperado: `6421B515797B4A0858A52ED339AD43BE656A06E6A632190A0D690F400D340874`
+Esperado: `938579AAABEE52435C56EFD733B59BCBA4A45FB8CED01DED2D15FFB76D48272B`
 (58.880 bytes). Se o hash não bater, recompile com `build.ps1 -Gpu GA107-25EC`
 antes de continuar.
 
@@ -151,7 +151,9 @@ tentativa de unlock ocorreu.
 | `GA107 straps: pmc_boot0=... pmc_boot1=... memory=... gsp_hwcfg2=...` | straps do PMC e config do GSP | alternativa segura aos fuses |
 | `GA107 fuses: block not probed by design ...` | declara que o bloco de fuses não foi lido | evita stall de engine sem clock |
 | `GA107 PROM sha256=...` | hash de 1 MiB da PROM em BAR+0x300000 | identifica a VBIOS sem fixar hash |
+| `GA107 PROM[00]=...` até `[30]=...` | primeiros 64 bytes da janela PROM | mostra o formato real do que está mapeado |
 | `GA107 PROM image at +0x... bytes=... sha256=...` | cada início `NVGI` achado na janela de 1 MiB, com hash do que sobra | permite casar byte a byte com um dump feito no Windows |
+| `GA107 PROM image file: name=PROM.BIN ...` | grava a janela inteira de 1 MiB em `RUNnn/PROM.BIN` | binário para comparação offline |
 | `cold state: chip=... plm=... gfw=... WPR2_HI=... SS0=... SS1=...` | estado dos registradores de fuse/selector | base para um perfil GA107 |
 | `GA107 cold expected: chip=0xb77000a1 ...` | expectativa da família, não uma exigência | divergência é informação |
 | `GA107 CAPTURE chip=... memory=... ss0=... ss1=... plm=... gfw=...` | linha-resumo da captura | a mais importante para análise |

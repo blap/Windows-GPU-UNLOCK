@@ -41,6 +41,21 @@ VOID GuLog(const char *Format,...) {
   GuLogText(text);
 }
 BOOLEAN GuLogReady(VOID){return Report && !LogFault;}
+EFI_STATUS GuIoWriteFile(CHAR16 *Name,const VOID *Data,UINTN Size) {
+  EFI_FILE_PROTOCOL *file=NULL;
+  if(!Run || !Data || !Size)return EFI_DEVICE_ERROR;
+  EFI_STATUS status=Run->Open(Run,&file,Name,EFI_FILE_MODE_READ|EFI_FILE_MODE_WRITE|EFI_FILE_MODE_CREATE,0);
+  if(EFI_ERROR(status) || !file)return EFI_DEVICE_ERROR;
+  for(UINTN done=0;!EFI_ERROR(status) && done<Size;) {
+    UINTN n=Size-done;if(n>1048576)n=1048576;UINTN want=n;
+    status=file->Write(file,&n,(VOID *)((UINT8 *)Data+done));
+    if(!EFI_ERROR(status) && n!=want)status=EFI_DEVICE_ERROR;done+=n;
+  }
+  if(!EFI_ERROR(status))status=file->Flush(file);
+  EFI_STATUS closed=file->Close(file);
+  if(!EFI_ERROR(status))status=closed;
+  return EFI_ERROR(status)?EFI_DEVICE_ERROR:EFI_SUCCESS;
+}
 static BOOLEAN UsbPath(EFI_HANDLE Handle) {
   EFI_DEVICE_PATH_PROTOCOL *path=NULL;
   if(EFI_ERROR(Table->BootServices->HandleProtocol(Handle,&PathGuid,(VOID **)&path)) || !path)return FALSE;

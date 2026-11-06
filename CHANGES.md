@@ -33,6 +33,10 @@
   SHA-256 of the bytes from that offset. A VBIOS dumped from Windows does not
   start with the PCI `55AA` signature and is shorter than the window, so the
   whole-window hash cannot be compared with it directly; the per-offset hash can.
+  The window's first 64 bytes are also logged, and the whole window is written to
+  `RUNnn/PROM.BIN` (USB file I/O only, no GPU access change) so a mismatch can be
+  analyzed offline. A first hardware run showed the window carries neither the
+  PCI `55AA` nor the `NVGI` signature.
 
 ## Unreleased — preserve captured state in host qualification fixtures
 

@@ -85,6 +85,9 @@ int main(void) {
   CHECK(strstr(report_text,"base=0x90000000 size=0x1000000"));
   CHECK(strstr(report_text,"GA107 PROM sha256="));
   CHECK(strstr(report_text,"GA107 PROM image at +0x2000 bytes=1040384 sha256="));
+  CHECK(strstr(report_text,"GA107 PROM[00]="));
+  CHECK(strstr(report_text,"GA107 PROM image file: name=PROM.BIN bytes=1048576 status=0"));
+  CHECK(prom_bytes==1048576 && !memcmp(prom_file,(UINT8 *)registers+0x300000,1048576));
   CHECK(strstr(report_text,"GA107 PROM pinned=0"));
   CHECK(strstr(report_text,"GA107 CAPTURE chip=0xb77000a1 memory=0x1800"));
   CHECK(strstr(report_text,"GA107 SecureBoot query:"));

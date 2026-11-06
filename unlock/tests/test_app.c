@@ -83,7 +83,9 @@ static const UINT8 rtx_path[]={2,1,12,0,0xd0,0x41,3,0xa,0,0,0,0,1,1,6,0,0,1,1,1,
 static UINT8 usb_path[]={3,5,6,0,1,0,0x7f,0xff,4,0};
 #define H(n) ((EFI_HANDLE)(UINTN)(n))
 typedef struct {EFI_FILE_PROTOCOL protocol;int kind;UINTN position;BOOLEAN open;} FILE_FAKE;
-static FILE_FAKE files[9]; /* root, parent, run, report, five assets */
+static FILE_FAKE files[10]; /* root, parent, run, report, five assets, PROM.BIN */
+static UINT8 prom_file[1048576];
+static UINTN prom_bytes;
 static GU_ASSET originals[5];
 static UINT32 captured_config[64];
 static UINTN exclusive_calls,close_protocol_calls,key_calls,watchdog_calls,report_bytes,file_closes;
@@ -326,6 +328,8 @@ static EFI_STATUS EFIAPI file_open(EFI_FILE_PROTOCOL *f,EFI_FILE_PROTOCOL **out,
   } else if(v->kind==2 && !strcmp(path,"REPORT.TXT")) {
     if(!(mode&EFI_FILE_MODE_CREATE))return EFI_NOT_FOUND;
     CHECK(run_created && !report_bytes);target=3;
+  } else if(v->kind==2 && !strcmp(path,"PROM.BIN")) {
+    CHECK(mode&EFI_FILE_MODE_CREATE);CHECK(run_created && !prom_bytes);target=9;
   } else if(v->kind==1) {
     for(int i=0;i<5;i++) {
       if(!originals[i].name)continue;
@@ -340,7 +344,8 @@ static EFI_STATUS EFIAPI file_info(EFI_FILE_PROTOCOL *f,EFI_GUID *g,UINTN *size,
   FILE_FAKE *v=(FILE_FAKE *)f;CHECK(guid(g,&ig) && v->open && *size>=sizeof(EFI_FILE_INFO));
   memset(data,0,sizeof(EFI_FILE_INFO));EFI_FILE_INFO *info=data;info->Size=sizeof(*info);
   if(v->kind<3)info->Attribute=EFI_FILE_DIRECTORY;
-  if(v->kind>=4)info->FileSize=originals[v->kind-4].firmware.size+(app_mode==APP_BAD_SIZE?1:0);
+  if(v->kind>=4 && v->kind<9)info->FileSize=originals[v->kind-4].firmware.size+(app_mode==APP_BAD_SIZE?1:0);
+  if(v->kind==9)info->FileSize=prom_bytes;
   *size=sizeof(*info);return EFI_SUCCESS;
 }
 static EFI_STATUS EFIAPI file_read(EFI_FILE_PROTOCOL *f,UINTN *n,VOID *data) {
@@ -352,7 +357,12 @@ static EFI_STATUS EFIAPI file_read(EFI_FILE_PROTOCOL *f,UINTN *n,VOID *data) {
 }
 static EFI_STATUS EFIAPI file_write(EFI_FILE_PROTOCOL *f,UINTN *n,VOID *data) {
   CHECK(current_tpl==TPL_APPLICATION);
-  FILE_FAKE *v=(FILE_FAKE *)f;CHECK(v->open && v->kind==3 && data);
+  FILE_FAKE *v=(FILE_FAKE *)f;CHECK(v->open && data);
+  if(v->kind==9) {
+    CHECK(prom_bytes+*n<=sizeof(prom_file));memcpy(prom_file+prom_bytes,data,*n);
+    prom_bytes+=*n;return EFI_SUCCESS;
+  }
+  CHECK(v->kind==3);
   if(app_mode==APP_SHORT_WRITE && *n)(*n)--;
   if(app_mode==APP_LOG_DIRTY && Gu.started)return EFI_DEVICE_ERROR;
   if(app_mode==APP_FWSEC_DIAG_LOG && !strncmp(data,"FWSEC snapshot: phase=pre-start",30))return EFI_DEVICE_ERROR;
@@ -377,7 +387,7 @@ static void app_setup(enum app_case mode) {
     mode==APP_FWSEC_NO_WPR?PIO_UNAVAILABLE_NO_WPR:mode==APP_FWSEC_PIO_UNAVAILABLE?PIO_UNAVAILABLE:SUCCESS);
   app_mode=mode;memcpy(config,captured_config,sizeof(config));
   memset(&st,0,sizeof(st));memset(&rt,0,sizeof(rt));memset(files,0,sizeof(files));memset(&loaded,0,sizeof(loaded));
-  exclusive_calls=close_protocol_calls=key_calls=watchdog_calls=report_bytes=file_closes=0;
+  exclusive_calls=close_protocol_calls=key_calls=watchdog_calls=report_bytes=file_closes=0;prom_bytes=0;
   query_calls=0;query_allocation=NULL;
   disconnect_calls=0;bound=mode>=APP_HANDOFF && mode!=APP_MASTER_ENABLE_ERROR_CLEAR_BAD;
   late_pci_change=FALSE;attribute_enables=0;enabled_attributes=0;
@@ -399,7 +409,7 @@ static void app_setup(enum app_case mode) {
   pci.Pci.Read=app_read_config;pci.Attributes=mode==APP_DECODE_NO_API?NULL:attributes;
   replacement_pci=pci;replacement_pci.Pci.Read=replacement_read;replacement_pci.Pci.Write=replacement_write;
   loaded.DeviceHandle=H(2);fs.OpenVolume=volume;
-  for(int i=0;i<9;i++) {
+  for(int i=0;i<10;i++) {
     files[i].kind=i;files[i].protocol.Open=file_open;files[i].protocol.Close=file_close;
     files[i].protocol.GetInfo=file_info;files[i].protocol.Read=file_read;
     files[i].protocol.Write=file_write;files[i].protocol.Flush=file_flush;
@@ -538,7 +548,7 @@ int main(int argc,char **argv) {
       }
       if(mode>=APP_HANDOFF)CHECK(!disconnect_calls && bound && !exclusive_calls);
     }
-    if(!halted){CHECK(!exclusive && !fake.pool_live);for(int i=0;i<9;i++)CHECK(!files[i].open);}
+    if(!halted){CHECK(!exclusive && !fake.pool_live);for(int i=0;i<10;i++)CHECK(!files[i].open);}
     CHECK(!fake.pio_reads && !fake.pio_writes && !fake.dmem_reads);
     CHECK(current_tpl==TPL_APPLICATION);printf("EFI app %s: %s PASS\n",app_names[mode],halted?"halted with retained resources":"returned cleanly");
     dispose_host_fixture();
