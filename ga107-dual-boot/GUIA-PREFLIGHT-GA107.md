@@ -4,9 +4,10 @@ Guia operacional para rodar `RTX3050-6GB-LAPTOP-PREFLIGHT.EFI` numa
 **RTX 3050 6GB Laptop (GA107, `10de:25ec`)** e devolver o relatório.
 
 O app é **somente leitura**: não escreve em MMIO/config, não faz DMA, reset,
-FLR nem libera o driver. Ele grava dois arquivos no próprio pendrive,
-`REPORT.TXT` e `RUNnn/PROM.BIN` (a janela de 1 MiB da PROM), e devolve o
-controle ao firmware.
+FLR nem libera o driver. Ele grava `REPORT.TXT` e, em `RUNnn/`, até sete
+binários: `PROM.BIN` (janela de 1 MiB da PROM), `ACPI.BIN`, `SMBIOS.BIN`,
+`EDID.BIN`, `CONFIG.BIN` (4 KiB de config space), `PCI.BIN` e `MMIO.BIN`
+(allowlist fixa). Depois devolve o controle ao firmware.
 
 > O binário não é assinado. Com Secure Boot ligado o firmware recusa
 > executá-lo — não há como contornar isso a partir do app. Ou você desliga o
@@ -22,9 +23,10 @@ controle ao firmware.
 Get-FileHash 'C:\Users\bruno\Desktop\unlockGPU\unlock\build\ga107\RTX3050-6GB-LAPTOP-PREFLIGHT.EFI' -Algorithm SHA256
 ```
 
-Esperado: `938579AAABEE52435C56EFD733B59BCBA4A45FB8CED01DED2D15FFB76D48272B`
-(58.880 bytes). Se o hash não bater, recompile com `build.ps1 -Gpu GA107-25EC`
-antes de continuar.
+Esperado: `DD4657302C560367B02F8BB2FAAEC52799DDCD6CFD12D2AF1B5618AECFE8C069`
+(66.048 bytes). Se o hash não bater, recompile com `build.ps1 -Gpu GA107-25EC`
+antes de continuar. (O hash muda a cada mudança de código; o valor acima é
+apenas a referência do build em que a captura ampliada entrou.)
 
 ### 1.2 BitLocker
 
@@ -118,6 +120,11 @@ Tempo típico em tela: poucos segundos. Se a máquina parecer parada, aguarde
 
 1. No Windows, abra o pendrive.
 2. Copie a pasta `GA107-PREFLIGHT\RUNnn` inteira (ou só `REPORT.TXT`).
+   Além de `REPORT.TXT`, ela contém até sete binários — `PROM.BIN`,
+   `ACPI.BIN`, `SMBIOS.BIN`, `EDID.BIN`, `CONFIG.BIN`, `PCI.BIN` e
+   `MMIO.BIN`; os formatos estão na seção 6.5. Uma captura opcional que
+   falhe (sem ACPI, sem EDID, registro ilegível) continua gerando o arquivo
+   correspondente, com o tamanho mínimo e o motivo no `REPORT.TXT`.
 3. Confira que o arquivo termina com uma linha `FINAL status=...`.
 4. Guarde também o hash do `.EFI` usado e a versão do build
    (`build-manifest.json`).
@@ -138,6 +145,11 @@ tentativa de unlock ocorreu.
 |---|---|---|
 | `BUILD MODE: GA107 DIAGNOSTIC PREFLIGHT ...` | confirma o alvo compilado | descarta binário trocado |
 | `GA107 SecureBoot query: status=... value=... bytes=...` | estado do Secure Boot durante o boot | contexto do firmware |
+| `GA107 firmware tables: entries=... acpi_rsdp=... smbios3=...` | quantas configuration tables o firmware expôs | base das capturas ACPI/SMBIOS |
+| `GA107 ACPI: tables=... bytes=... entry=XSDP\|RSDP\|none` | RSDP + XSDT/RSDT e tabelas encontradas (até 33) | mapa ACPI do firmware |
+| `GA107 ACPI file: name=ACPI.BIN bytes=... status=...` | grava a captura ACPI em `RUNnn/ACPI.BIN` | análise offline |
+| `GA107 SMBIOS: source=SMBIOS3\|SMBIOS2\|none major=... minor=... structures=... bytes=...` | entrada SMBIOS e tabela caminhada até o fim real | identificação de placa/firmware |
+| `GA107 SMBIOS file: name=SMBIOS.BIN bytes=... status=...` | grava a tabela SMBIOS em `RUNnn/SMBIOS.BIN` | análise offline |
 | `PCI enumeration ...` / `PCI target matches=1` | o app achou o `10de:25ec` | confirma que a dGPU está visível |
 | `GA107 identity: revision=... bar0=... msix_cap=... subsystem=...` | revisão PCI, BAR0 do config, offset do MSI-X, subsystem | identidade fina da placa |
 | `config[00]` … `config[f0]` | dump de 256 bytes do PCI config | permite reconstruir o perfil exato |
@@ -149,6 +161,13 @@ tentativa de unlock ocorreu.
 | `GA107 PCIe link: max=... current=...` | velocidade/largura máxima negociada e atual (Link Cap/Status) | mostra se o link está treinado em x8 ou degradado |
 | `GA107 BAR0: base=... size=... max=... gran=...` | janela real de BAR0 e granularidade | futura checagem de família |
 | `GA107 ReBAR: bar0=... vram=... above_4g=... state=...` | indicação derivada do tamanho de BAR0 vs. VRAM | distingue ReBAR off/parcial/completo sem ler capacidade estendida |
+| `GA107 config dump: name=CONFIG.BIN bytes=4096 valid=...` | dump dos 4 KiB de config space (para no primeiro erro) | configuração completa da função |
+| `GA107 PCI inventory: handles=... recorded=... failed=...` | inventário de todos os `EFI_PCI_IO` do firmware | iGPU, bridges e ordem de enumeração |
+| `GA107 PCI file: name=PCI.BIN bytes=... status=...` | grava BDF + identidade + 256 bytes de config de cada função | análise offline |
+| `GA107 EDID: records=... bytes=... source=active\|discovered` | EDID ativo (senão descoberto), até 4 blocos de 128–4096 bytes | painel, modos e timings reais |
+| `GA107 EDID file: name=EDID.BIN bytes=... status=...` | grava os EDIDs em `RUNnn/EDID.BIN` | análise offline |
+| `GA107 MMIO allowlist: entries=11 failed=...` | leitura dos 11 offsets fixos permitidos | estado do GFW/PROM/PMC sem varrer MMIO |
+| `GA107 MMIO file: name=MMIO.BIN bytes=192 status=...` | grava offset, valor e status de cada leitura | permite ver o que falhou |
 | `GA107 straps: pmc_boot0=... pmc_boot1=... memory=... gsp_hwcfg2=...` | straps do PMC e config do GSP | alternativa segura aos fuses |
 | `GA107 fuses: block not probed by design ...` | declara que o bloco de fuses não foi lido | evita stall de engine sem clock |
 | `GA107 PROM sha256=...` | hash de 1 MiB da PROM em BAR+0x300000 | identifica a VBIOS sem fixar hash |
@@ -187,8 +206,11 @@ de dispositivo.
 Se o BIOS estiver em **Dynamic Graphics** (híbrido), a iGPU aparece em
 `PCI display[1]`, mas o firmware deixa a dGPU com o memory decode desligado
 (`command=0`). Nesse estado o app registra identidade, link PCIe e o dump de
-256 bytes, emite `GA107 hybrid note: ...` e para antes de BAR0/PROM/MMIO por
-segurança — a captura fria completa precisa do modo **Discrete Graphics**.
+256 bytes, emite `GA107 hybrid note: ...` e para antes de BAR0, `full-capture`
+e PROM por segurança — a captura fria completa precisa do modo **Discrete
+Graphics**. As configuration tables (`ACPI.BIN`/`SMBIOS.BIN`) rodam antes do
+`target` e são gravadas nos dois modos, porque são caminhadas em RAM do
+firmware e não tocam a GPU.
 
 ### 6.2 Conferir `PROM.BIN` contra um dump do Windows
 
@@ -296,6 +318,39 @@ Nada disso se obtém sem mais leituras e sem risco, e nenhuma delas é necessár
 para responder à pergunta original (a iGPU reativa e o hardware está saudável).
 O alvo segue read-only.
 
+### 6.5 Formato dos binários e limites da captura
+
+Todos os arquivos são little-endian e começam por um magic ASCII, então uma
+captura vazia ainda é um arquivo válido e identificável.
+
+| Arquivo | Layout |
+|---|---|
+| `ACPI.BIN` | `GUACPI01`, u32 nº de tabelas, u32 tamanho total, depois N × {char[4] assinatura, u32 tamanho, u32 offset, u32 reservado} e os payloads alinhados em 4 bytes. Inclui o próprio RSDP/XSDP e até 33 tabelas (XSDT/RSDT), com teto de 1 MiB. |
+| `SMBIOS.BIN` | `GUSMBIOS`, u8 fonte (0 nenhuma, 2 SMBIOS 2.x, 3 SMBIOS3), u8 major, u8 minor, u8 reservado, u32 tamanho da tabela, u32 nº de estruturas, tabela crua. O fim é achado caminhando as estruturas até a type 127, não o tamanho máximo do entry point. |
+| `EDID.BIN` | `GUEDID01`, u32 nº de registros, u32 reservado, N × {u32 fonte (1 ativo, 0 descoberto), u32 tamanho, u32 offset}, payloads seguidos. Até 4 EDIDs de 128–4096 bytes, cada um começando em `00 FF FF FF FF FF FF 00`. |
+| `CONFIG.BIN` | Exatamente 4096 bytes crus de config space. `valid=` no relatório diz quantos bytes foram lidos antes do primeiro erro (a leitura para ali, o resto fica zero). |
+| `PCI.BIN` | `GUPCI001`, u32 registros gravados, u32 tamanho do registro (272), depois por função: u32 segmento, u32 BDF, u32 vendor/device, u32 class/revision, 256 bytes de config. Ordem = enumeração do firmware. |
+| `MMIO.BIN` | `GUMMIO01`, u32 nº de entradas (11), u32 tamanho (192), depois por offset: u32 offset, u32 valor (0 em erro), u32 `EFI_STATUS`, u32 reservado. |
+
+Allowlist de MMIO (11 offsets de 32 bits, somente leitura): `0x0`, `0x4`
+(PROM/PMC boot straps), `0x110100` (Falcon CPUCTL), `0x110118` (GSP config),
+`0x118128`/`0x118234` (GFW PLM/boot), `0x1183a4` (tamanho de memória),
+`0x1fa828` (WPR2_HI), `0x823804`/`0x82381c`/`0x823820` (PLM/SS0/SS1). Nada
+fora dessa lista é lido.
+
+Exclusões explícitas: bloco de fuses, PMU/clock/thermal, BAR1/BAR3, PROM além
+da janela de 1 MiB e qualquer escrita, reset, FLR, DMA ou release de driver.
+As capturas usam leitores que **não** marcam falha global
+(`GuRead32Optional`/`GuConfigReadOptional`); por isso um EDID ausente, uma
+configuration table faltando ou um registrador ilegível não derrubam a run —
+eles aparecem como `failed=`/`source=none` no relatório e o arquivo é gravado
+mesmo assim. Só uma falha de I/O do log/arquivo aborta.
+
+Ordem dos estágios: `firmware-tables` roda logo após `secure-boot`, antes do
+`target` (são caminhadas em RAM do firmware); `full-capture` roda depois de
+`bar0`, porque a allowlist de MMIO exige o tamanho descoberto do BAR, e antes
+de `prom`, que continua sendo a última leitura da GPU.
+
 ## 7. O que enviar de volta
 
 Envie, nesta ordem de importância:
@@ -320,6 +375,8 @@ avaliar se um caminho de escrita faz sentido.
 | `Preflight or logging failed; no new attempt will start.` | falta `\GA107-PREFLIGHT`, volume não é FAT32 ou o loader não está em USB | conferir o layout da seção 2 |
 | Pasta `RUNnn` criada, mas sem `REPORT.TXT` | volume cheio ou somente leitura | trocar o pendrive / liberar espaço |
 | `REPORT.TXT` cortado no meio | travamento durante a coleta | enviar assim mesmo; a última linha indica a etapa |
+| `ACPI.BIN` com 16 bytes / `SMBIOS.BIN` com 20 bytes | o firmware não expôs essas configuration tables | não é falha; a captura é opcional e o motivo está no relatório |
+| `MMIO.BIN` com `failed=1` ou mais | um offset da allowlist não respondeu (ex.: bloco sem clock) | a captura continua; o valor fica 0 e o status é registrado |
 | Reinício em loop | firmware reexecutando o pendrive | remover o pendrive, religar e reativar o Secure Boot |
 | Hash do `.EFI` diferente | build alterado ou cópia corrompida | recompilar e recopiar |
 

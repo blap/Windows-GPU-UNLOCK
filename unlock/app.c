@@ -9,8 +9,18 @@
 #include <Protocol/GraphicsOutput.h>
 #include <IndustryStandard/Acpi.h>
 #include <Guid/GlobalVariable.h>
+#ifdef GU_GA107_25EC
+#include <Guid/Acpi.h>
+#include <Guid/SmBios.h>
+#include <Protocol/EdidActive.h>
+#include <Protocol/EdidDiscovered.h>
+#endif
 static EFI_GUID PciGuid=EFI_PCI_IO_PROTOCOL_GUID,GopGuid=EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID,
   PathGuid=EFI_DEVICE_PATH_PROTOCOL_GUID,GlobalGuid=EFI_GLOBAL_VARIABLE;
+#ifdef GU_GA107_25EC
+static EFI_GUID AcpiGuid=EFI_ACPI_20_TABLE_GUID,Smbios3Guid=SMBIOS3_TABLE_GUID,Smbios2Guid=SMBIOS_TABLE_GUID,
+  EdidActiveGuid=EFI_EDID_ACTIVE_PROTOCOL_GUID,EdidDiscoveredGuid=EFI_EDID_DISCOVERED_PROTOCOL_GUID;
+#endif
 static EFI_SYSTEM_TABLE *Table;
 static UINT32 InitialConfig[64];
 static const char *Stage;
@@ -480,6 +490,265 @@ static VOID LogPromImages(const UINT8 *Prom,UINTN Size) {
   }
 }
 #endif
+#ifdef GU_GA107_25EC
+/* Read-only capture set. Everything here is bounded, optional and non-faulting:
+   a missing ACPI/SMBIOS table, an EDID-less panel or an unreadable register is
+   recorded in REPORT.TXT instead of aborting the diagnostic. */
+#define GU_CAPTURE_MAX_BYTES (1024*1024)
+static const UINT32 MmioAllowlist[]={
+  0x00000000U,0x00000004U,0x00110100U,0x00110118U,0x00118128U,0x00118234U,
+  0x001183a4U,0x001fa828U,0x00823804U,0x0082381cU,0x00823820U
+};
+static UINT32 Load32(const UINT8 *P) {
+  return P[0]|((UINT32)P[1]<<8)|((UINT32)P[2]<<16)|((UINT32)P[3]<<24);
+}
+static UINT64 Load64(const UINT8 *P) {
+  UINT64 value=0;for(UINTN i=8;i>0;i--)value=(value<<8)|P[i-1];return value;
+}
+static VOID Store32(UINT8 *P, UINT32 V) {memcpy(P,&V,4);}
+static BOOLEAN PrintableSignature(const UINT8 *P) {
+  for(UINTN i=0;i<4;i++)if(P[i]<0x20 || P[i]>0x7e)return FALSE;
+  return TRUE;
+}
+static VOID *ConfigTable(EFI_GUID *Guid) {
+  if(!Table->ConfigurationTable)return NULL;
+  for(UINTN i=0;i<Table->NumberOfTableEntries;i++)
+    if(!memcmp(&Table->ConfigurationTable[i].VendorGuid,Guid,sizeof(*Guid)) &&
+       Table->ConfigurationTable[i].VendorTable)return Table->ConfigurationTable[i].VendorTable;
+  return NULL;
+}
+typedef struct {UINT32 Signature,Length;const UINT8 *Data;} GU_CAPTURE_TABLE;
+static EFI_STATUS CaptureAcpi(VOID) {
+  GU_CAPTURE_TABLE items[33];UINTN count=0;UINTN used=16;
+  const UINT8 *rsdp=ConfigTable(&AcpiGuid),*xsdt=NULL;
+  BOOLEAN xsdp=FALSE;const char *entry="none";
+  if(rsdp && !memcmp(rsdp,"RSD PTR ",8) && Load32(rsdp+20)>=36 && Load32(rsdp+20)<=4096) {
+    UINT8 revision=rsdp[15];
+    if(revision>=2) {
+      UINT64 address=Load64(rsdp+24);
+      if(address){xsdt=(const UINT8 *)(UINTN)address;xsdp=TRUE;}
+    }
+    if(!xsdt) {
+      UINT32 address=Load32(rsdp+16);
+      if(address)xsdt=(const UINT8 *)(UINTN)address;
+    }
+    entry=xsdp?"XSDP":"RSDP";
+    items[count].Signature=Load32(rsdp);items[count].Length=revision>=2?36:20;items[count].Data=rsdp;
+    used+=16+((items[count].Length+3)&~(UINTN)3);count++;
+  }
+  if(xsdt && PrintableSignature(xsdt)) {
+    UINT32 length=Load32(xsdt+4);
+    BOOLEAN extended=!memcmp(xsdt,"XSDT",4);
+    if((extended || !memcmp(xsdt,"RSDT",4)) && length>=36 && length<=GU_CAPTURE_MAX_BYTES) {
+      UINTN stride=extended?8:4,available=(length-36)/stride;
+      for(UINTN i=0;i<available && count<33;i++) {
+        const UINT8 *slot=xsdt+36+i*stride;
+        UINT64 address=extended?Load64(slot):(UINT64)Load32(slot);
+        if(!address)continue;
+        const UINT8 *table=(const UINT8 *)(UINTN)address;
+        if(!PrintableSignature(table))continue;
+        UINT32 table_length=Load32(table+4);
+        if(table_length<36 || table_length>GU_CAPTURE_MAX_BYTES)continue;
+        UINTN needed=16+((table_length+3)&~(UINTN)3);
+        if(used+needed>GU_CAPTURE_MAX_BYTES)break;
+        items[count].Signature=Load32(table);items[count].Length=table_length;items[count].Data=table;
+        used+=needed;count++;
+      }
+    }
+  }
+  UINTN size=used;
+  UINT8 *file=GuAlloc(size);if(!file)return EFI_OUT_OF_RESOURCES;
+  memset(file,0,size);memcpy(file,"GUACPI01",8);
+  Store32(file+8,(UINT32)count);Store32(file+12,(UINT32)size);
+  UINTN offset=16+count*16;
+  for(UINTN i=0;i<count;i++) {
+    UINT8 *record=file+16+i*16;
+    Store32(record,items[i].Signature);Store32(record+4,items[i].Length);
+    Store32(record+8,(UINT32)offset);Store32(record+12,0);
+    memcpy(file+offset,items[i].Data,items[i].Length);
+    offset+=(items[i].Length+3)&~(UINTN)3;
+  }
+  GuLog("GA107 ACPI: tables=%u bytes=%u entry=%s\n",(unsigned)count,(unsigned)size,entry);
+  EFI_STATUS wrote=GuIoWriteFile(L"ACPI.BIN",file,size);
+  GuFree(file);
+  GuLog("GA107 ACPI file: name=ACPI.BIN bytes=%u status=%#llx\n",(unsigned)size,(unsigned long long)wrote);
+  return GuLogReady()?EFI_SUCCESS:EFI_DEVICE_ERROR;
+}
+static EFI_STATUS CaptureSmbios(VOID) {
+  const UINT8 *entry=ConfigTable(&Smbios3Guid),*table=NULL;
+  UINT8 source=0,major=0,minor=0;UINT32 cap=0;
+  if(entry && !memcmp(entry,"_SM3_",5) && entry[6]>=0x18) {
+    source=3;major=entry[7];minor=entry[8];cap=Load32(entry+12);
+    table=(const UINT8 *)(UINTN)Load64(entry+16);
+  } else {
+    entry=ConfigTable(&Smbios2Guid);
+    if(entry && !memcmp(entry,"_SM_",4) && entry[5]>=0x1f) {
+      source=2;major=entry[6];minor=entry[7];
+      cap=(UINT32)entry[0x16]|((UINT32)entry[0x17]<<8);
+      table=(const UINT8 *)(UINTN)Load32(entry+0x18);
+    }
+  }
+  if(!table || cap<4 || cap>GU_CAPTURE_MAX_BYTES) {
+    source=0;major=minor=0;cap=0;table=NULL;
+  }
+  /* The SMBIOS3 entry point only carries a maximum size; the real table end is
+     the end-of-table structure, so walk both formats to find it. */
+  UINTN structures=0,length=0;
+  if(table) {
+    UINTN offset=0;
+    while(offset+4<=cap && structures<256) {
+      UINT8 structure_length=table[offset+1];
+      if(structure_length<4 || offset+structure_length>cap)break;
+      structures++;
+      UINTN next=offset+structure_length;
+      while(next+1<cap && (table[next] || table[next+1]))next++;
+      if(next+1>=cap)break;
+      length=next+2;
+      if(table[offset]==127)break;
+      offset=length;
+    }
+  }
+  UINTN size=20+length;
+  UINT8 *file=GuAlloc(size);if(!file)return EFI_OUT_OF_RESOURCES;
+  memset(file,0,size);memcpy(file,"GUSMBIOS",8);
+  file[8]=source;file[9]=major;file[10]=minor;
+  Store32(file+12,(UINT32)length);Store32(file+16,(UINT32)structures);
+  if(length)memcpy(file+20,table,length);
+  GuLog("GA107 SMBIOS: source=%s major=%u minor=%u structures=%u bytes=%u\n",
+    source==3?"SMBIOS3":source==2?"SMBIOS2":"none",(unsigned)major,(unsigned)minor,
+    (unsigned)structures,(unsigned)length);
+  EFI_STATUS wrote=GuIoWriteFile(L"SMBIOS.BIN",file,size);
+  GuFree(file);
+  GuLog("GA107 SMBIOS file: name=SMBIOS.BIN bytes=%u status=%#llx\n",(unsigned)size,(unsigned long long)wrote);
+  return GuLogReady()?EFI_SUCCESS:EFI_DEVICE_ERROR;
+}
+static EFI_STATUS FirmwareTables(VOID) {
+  UINTN acpi=0,smbios=0;
+  for(UINTN i=0;i<Table->NumberOfTableEntries;i++) {
+    EFI_GUID *guid=&Table->ConfigurationTable[i].VendorGuid;
+    if(!memcmp(guid,&AcpiGuid,sizeof(*guid)))acpi++;
+    if(!memcmp(guid,&Smbios3Guid,sizeof(*guid)))smbios++;
+  }
+  GuLog("GA107 firmware tables: entries=%u acpi_rsdp=%u smbios3=%u\n",
+    (unsigned)Table->NumberOfTableEntries,(unsigned)acpi,(unsigned)smbios);
+  CaptureAcpi();
+  CaptureSmbios();
+  return GuLogReady()?EFI_SUCCESS:EFI_DEVICE_ERROR;
+}
+static EFI_STATUS CaptureConfig(VOID) {
+  UINT8 *file=GuAlloc(0x1000);if(!file)return EFI_OUT_OF_RESOURCES;
+  memset(file,0,0x1000);
+  UINTN valid=0;
+  for(UINTN offset=0;offset<0x1000;offset+=4) {
+    UINT32 value=0;
+    if(EFI_ERROR(GuConfigReadOptional(Gu.pci,EfiPciIoWidthUint32,(UINT32)offset,&value)))break;
+    memcpy(file+offset,&value,4);valid=offset+4;
+  }
+  EFI_STATUS wrote=GuIoWriteFile(L"CONFIG.BIN",file,0x1000);
+  GuFree(file);
+  GuLog("GA107 config dump: name=CONFIG.BIN bytes=4096 valid=%u status=%#llx\n",
+    (unsigned)valid,(unsigned long long)wrote);
+  return GuLogReady()?EFI_SUCCESS:EFI_DEVICE_ERROR;
+}
+static EFI_STATUS CapturePci(VOID) {
+  EFI_HANDLE *handles=NULL;UINTN count=0;
+  EFI_STATUS status=Gu.bs->LocateHandleBuffer(ByProtocol,&PciGuid,NULL,&count,&handles);
+  if(EFI_ERROR(status) || !handles)count=0;
+  if(count>64)count=64;
+  UINTN size=16+count*(16+256),recorded=0,failed=0,offset=16;
+  UINT8 *file=GuAlloc(size);if(!file){if(handles)GuFree(handles);return EFI_OUT_OF_RESOURCES;}
+  memset(file,0,size);memcpy(file,"GUPCI001",8);
+  for(UINTN i=0;i<count;i++) {
+    EFI_PCI_IO_PROTOCOL *pci=NULL;
+    if(EFI_ERROR(Gu.bs->HandleProtocol(handles[i],&PciGuid,(VOID **)&pci)) || !pci){failed++;continue;}
+    UINTN segment=0,bus=0,device=0,function=0;
+    if(pci->GetLocation)pci->GetLocation(pci,&segment,&bus,&device,&function);
+    UINT8 *record=file+offset;offset+=16+256;recorded++;
+    Store32(record,(UINT32)segment);
+    Store32(record+4,(UINT32)((bus<<16)|(device<<8)|function));
+    for(UINTN d=0;d<64;d++) {
+      UINT32 value=0;
+      if(EFI_ERROR(GuConfigReadOptional(pci,EfiPciIoWidthUint32,(UINT32)d*4,&value)))break;
+      memcpy(record+16+d*4,&value,4);
+      if(d==0)Store32(record+8,value);
+      if(d==2)Store32(record+12,value);
+    }
+  }
+  GuFree(handles);
+  Store32(file+8,(UINT32)recorded);Store32(file+12,(UINT32)(16+256));
+  GuLog("GA107 PCI inventory: handles=%u recorded=%u failed=%u\n",
+    (unsigned)count,(unsigned)recorded,(unsigned)failed);
+  EFI_STATUS wrote=GuIoWriteFile(L"PCI.BIN",file,size);
+  GuFree(file);
+  GuLog("GA107 PCI file: name=PCI.BIN bytes=%u status=%#llx\n",(unsigned)size,(unsigned long long)wrote);
+  return GuLogReady()?EFI_SUCCESS:EFI_DEVICE_ERROR;
+}
+static EFI_STATUS CaptureEdid(VOID) {
+  EFI_GUID *sources[2]={&EdidActiveGuid,&EdidDiscoveredGuid};
+  UINT8 *data=GuAlloc(4*4096);
+  if(!data)return EFI_OUT_OF_RESOURCES;
+  UINTN records=0,bytes=0;UINT32 sizes[4]={0},record_source=0;const char *source="none";
+  for(UINTN s=0;s<2 && !records;s++) {
+    EFI_HANDLE *handles=NULL;UINTN count=0;
+    if(EFI_ERROR(Gu.bs->LocateHandleBuffer(ByProtocol,sources[s],NULL,&count,&handles)) || !handles)continue;
+    if(count>64)count=64;
+    for(UINTN i=0;i<count && records<4;i++) {
+      EFI_EDID_ACTIVE_PROTOCOL *edid=NULL;
+      if(EFI_ERROR(Gu.bs->HandleProtocol(handles[i],sources[s],(VOID **)&edid)) || !edid || !edid->Edid)continue;
+      if(edid->SizeOfEdid<128 || edid->SizeOfEdid>4096)continue;
+      if(memcmp(edid->Edid,"\x00\xff\xff\xff\xff\xff\xff\x00",8))continue;
+      memcpy(data+bytes,edid->Edid,edid->SizeOfEdid);
+      sizes[records]=edid->SizeOfEdid;
+      bytes+=edid->SizeOfEdid;records++;
+      record_source=s?0:1;source=s?"discovered":"active";
+    }
+    GuFree(handles);
+  }
+  UINTN size=16+records*12+bytes;
+  UINT8 *file=GuAlloc(size);if(!file){GuFree(data);return EFI_OUT_OF_RESOURCES;}
+  memset(file,0,size);memcpy(file,"GUEDID01",8);
+  Store32(file+8,(UINT32)records);Store32(file+12,0);
+  UINTN offset=16+records*12,copied=0;
+  for(UINTN i=0;i<records;i++) {
+    UINT8 *record=file+16+i*12;
+    Store32(record,record_source);Store32(record+4,sizes[i]);Store32(record+8,(UINT32)offset);
+    memcpy(file+offset,data+copied,sizes[i]);
+    offset+=sizes[i];copied+=sizes[i];
+  }
+  GuFree(data);
+  GuLog("GA107 EDID: records=%u bytes=%u source=%s\n",(unsigned)records,(unsigned)bytes,source);
+  EFI_STATUS wrote=GuIoWriteFile(L"EDID.BIN",file,size);
+  GuFree(file);
+  GuLog("GA107 EDID file: name=EDID.BIN bytes=%u status=%#llx\n",(unsigned)size,(unsigned long long)wrote);
+  return GuLogReady()?EFI_SUCCESS:EFI_DEVICE_ERROR;
+}
+static EFI_STATUS CaptureMmio(VOID) {
+  UINTN entries=sizeof(MmioAllowlist)/sizeof(MmioAllowlist[0]),size=16+entries*16,failed=0;
+  UINT8 *file=GuAlloc(size);if(!file)return EFI_OUT_OF_RESOURCES;
+  memset(file,0,size);memcpy(file,"GUMMIO01",8);
+  Store32(file+8,(UINT32)entries);Store32(file+12,(UINT32)size);
+  for(UINTN i=0;i<entries;i++) {
+    UINT32 value=0;EFI_STATUS status=GuRead32Optional(MmioAllowlist[i],&value);
+    UINT8 *record=file+16+i*16;
+    Store32(record,MmioAllowlist[i]);
+    Store32(record+4,EFI_ERROR(status)?0:value);
+    Store32(record+8,(UINT32)status);
+    if(EFI_ERROR(status))failed++;
+  }
+  GuLog("GA107 MMIO allowlist: entries=%u failed=%u\n",(unsigned)entries,(unsigned)failed);
+  EFI_STATUS wrote=GuIoWriteFile(L"MMIO.BIN",file,size);
+  GuFree(file);
+  GuLog("GA107 MMIO file: name=MMIO.BIN bytes=%u status=%#llx\n",(unsigned)size,(unsigned long long)wrote);
+  return GuLogReady()?EFI_SUCCESS:EFI_DEVICE_ERROR;
+}
+static EFI_STATUS FullCapture(VOID) {
+  CaptureConfig();
+  CapturePci();
+  CaptureEdid();
+  CaptureMmio();
+  return GuLogReady()?EFI_SUCCESS:EFI_DEVICE_ERROR;
+}
+#endif
 static EFI_STATUS PromCheck(VOID) {
   Gu.prom_verified=FALSE;
   Gu.profile_verified=FALSE;
@@ -577,11 +846,21 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE Image,EFI_SYSTEM_TABLE *St) {
   if(EFI_ERROR(status) || bytes!=1 || secure){status=EFI_SECURITY_VIOLATION;goto finish;}
 #endif
   status=Step(status);if(EFI_ERROR(status))goto finish;
+#ifdef GU_GA107_25EC
+  /* Firmware-provided ACPI/SMBIOS are captured before the target is touched;
+     they are read-only RAM walks and never gate the run. */
+  Stage="firmware-tables";status=Step(FirmwareTables());if(EFI_ERROR(status))goto finish;
+#endif
   Stage="watchdog";status=Step(Gu.bs->SetWatchdogTimer(0,0,0,NULL));if(EFI_ERROR(status))goto finish;
   Stage="target";status=Step(FindTarget());if(EFI_ERROR(status))goto finish;
   Stage="display";Gu.display_ok=DisplayCheck();status=Step(Gu.display_ok?EFI_SUCCESS:EFI_UNSUPPORTED);if(EFI_ERROR(status))goto finish;
   /* Read-only validation precedes ownership, asset loading and manual input. */
   Stage="bar0";status=Step(BarCheck());if(EFI_ERROR(status))goto finish;
+#ifdef GU_GA107_25EC
+  /* BAR0 is now known, so config space, the PCI inventory, EDID and the fixed
+     MMIO allowlist can be captured without touching the PROM window. */
+  Stage="full-capture";status=Step(FullCapture());if(EFI_ERROR(status))goto finish;
+#endif
   Stage="prom";status=Step(PromCheck());if(EFI_ERROR(status))goto finish;
   Stage="diagnostic-cold-state";status=Step(ColdCheck());
 #if !defined(GU_EXPERIMENTAL_3090)

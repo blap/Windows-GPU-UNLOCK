@@ -118,6 +118,10 @@ BOOLEAN GuSafeToReturn(VOID);
 EFI_STATUS GuDmaAllocate(UINTN Bytes, VOID **Cpu, UINT64 *Dma);
 EFI_STATUS GuDmaFree(VOID *Cpu, UINT64 Dma);
 UINT32 GuRead32(UINT32 Offset);
+/* Read-only capture helpers: never set Gu.fault, so an optional register or an
+   absent extended-config space cannot poison the diagnostic stage. */
+EFI_STATUS GuRead32Optional(UINT32 Offset, UINT32 *Value);
+EFI_STATUS GuConfigReadOptional(EFI_PCI_IO_PROTOCOL *Pci, EFI_PCI_IO_PROTOCOL_WIDTH Width, UINT32 Offset, VOID *Value);
 VOID GuWrite32(UINT32 Offset, UINT32 Value);
 EFI_STATUS GuSavePci(VOID);
 EFI_STATUS GuRestorePci(VOID);

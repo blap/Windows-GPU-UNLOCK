@@ -127,6 +127,19 @@ UINT32 GuRead32(UINT32 O) {
   }
   return Value;
 }
+EFI_STATUS GuRead32Optional(UINT32 O, UINT32 *V) {
+  UINT32 Value=0;
+  if(!V)return EFI_INVALID_PARAMETER;
+  if(!Gu.pci || !Gu.pci->Mem.Read || (O&3) || (UINT64)O+4>Gu.bar_size)return EFI_UNSUPPORTED;
+  EFI_STATUS Status=Gu.pci->Mem.Read(Gu.pci,EfiPciIoWidthUint32,0,O,1,&Value);
+  if(!EFI_ERROR(Status))*V=Value;
+  return Status;
+}
+EFI_STATUS GuConfigReadOptional(EFI_PCI_IO_PROTOCOL *Pci, EFI_PCI_IO_PROTOCOL_WIDTH W, UINT32 O, VOID *V) {
+  if(!Pci || !Pci->Pci.Read || !V || W>EfiPciIoWidthUint32)return EFI_INVALID_PARAMETER;
+  if((UINT64)O+((UINTN)1<<W)>0x1000)return EFI_INVALID_PARAMETER;
+  return Pci->Pci.Read(Pci,W,O,1,V);
+}
 VOID GuWrite32(UINT32 O, UINT32 V) {
   if(Gu.fault)return;
 #ifdef GU_ENTRY_LATCHED_SS1_PRESERVE

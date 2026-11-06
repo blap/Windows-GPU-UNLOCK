@@ -11,6 +11,10 @@
 #include <Protocol/SimpleFileSystem.h>
 #include <Protocol/GraphicsOutput.h>
 #include <Protocol/DriverBinding.h>
+#include <Protocol/EdidActive.h>
+#include <Protocol/EdidDiscovered.h>
+#include <Guid/Acpi.h>
+#include <Guid/SmBios.h>
 #include <Guid/FileInfo.h>
 #include <Guid/GlobalVariable.h>
 #include <IndustryStandard/Acpi.h>
@@ -77,17 +81,31 @@ static EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE modes[2];
 static EFI_GRAPHICS_OUTPUT_MODE_INFORMATION infos[2];
 static EFI_GUID pg=EFI_PCI_IO_PROTOCOL_GUID,lg=EFI_LOADED_IMAGE_PROTOCOL_GUID,
   dg=EFI_DEVICE_PATH_PROTOCOL_GUID,fg=EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID,
-  gg=EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID,ig=EFI_FILE_INFO_ID,bg=EFI_DRIVER_BINDING_PROTOCOL_GUID;
+  gg=EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID,ig=EFI_FILE_INFO_ID,bg=EFI_DRIVER_BINDING_PROTOCOL_GUID,
+  eag=EFI_EDID_ACTIVE_PROTOCOL_GUID,edg=EFI_EDID_DISCOVERED_PROTOCOL_GUID,
+  acpi_guid=EFI_ACPI_20_TABLE_GUID,smbios3_guid=SMBIOS3_TABLE_GUID;
 static const UINT8 intel_path[]={2,1,12,0,0xd0,0x41,3,0xa,0,0,0,0,1,1,6,0,0,2,2,3,8,0,0x11,0x43,1,0x80,0x7f,0xff,4,0};
 static const UINT8 rtx_path[]={2,1,12,0,0xd0,0x41,3,0xa,0,0,0,0,1,1,6,0,0,1,1,1,6,0,0,0,0x7f,0xff,4,0};
 static UINT8 usb_path[]={3,5,6,0,1,0,0x7f,0xff,4,0};
 #define H(n) ((EFI_HANDLE)(UINTN)(n))
 typedef struct {EFI_FILE_PROTOCOL protocol;int kind;UINTN position;BOOLEAN open;} FILE_FAKE;
-static FILE_FAKE files[10]; /* root, parent, run, report, five assets, PROM.BIN */
+static FILE_FAKE files[16]; /* root, parent, run, report, five assets, PROM.BIN, six captures */
 static UINT8 prom_file[1048576];
 static UINTN prom_bytes;
+enum { CAP_ACPI=10, CAP_SMBIOS=11, CAP_EDID=12, CAP_CONFIG=13, CAP_PCI=14, CAP_MMIO=15 };
+static UINT8 capture_files[16][8192];
+static UINTN capture_bytes[16];
 static GU_ASSET originals[5];
 static UINT32 captured_config[64];
+/* Synthetic firmware tables: RSDP -> XSDT -> {FACP, DSDT} and one SMBIOS3
+   entry point with a BIOS structure and end-of-table marker. */
+static UINT8 acpi_rsdp[36],acpi_xsdt[36+16],acpi_facp[64],acpi_dsdt[256];
+static UINT8 smbios_eps[24],smbios_table[64];
+static EFI_CONFIGURATION_TABLE config_tables[2];
+static EFI_EDID_ACTIVE_PROTOCOL edid_active[2];
+static EFI_EDID_DISCOVERED_PROTOCOL edid_discovered[2];
+static UINT8 edid_blob[128];
+static UINTN firmware_table_entries=2;
 static UINTN exclusive_calls,close_protocol_calls,key_calls,watchdog_calls,report_bytes,file_closes;
 static UINTN query_calls;
 static VOID *query_allocation;
@@ -126,7 +144,11 @@ static EFI_STATUS EFIAPI get_variable(CHAR16 *name,EFI_GUID *g,UINT32 *attribute
   if(attributes)*attributes=6;*(UINT8 *)data=app_mode==APP_SECUREBOOT;*n=1;return EFI_SUCCESS;
 }
 static EFI_STATUS EFIAPI locate(EFI_LOCATE_SEARCH_TYPE search,EFI_GUID *g,VOID *key,UINTN *n,EFI_HANDLE **h) {
-  CHECK(search==ByProtocol && !key);*n=guid(g,&pg)?(app_mode==APP_DUPLICATE?2:1):2;
+  CHECK(search==ByProtocol && !key);
+  if(guid(g,&eag) || guid(g,&edg)) {
+    *n=1;CHECK(!EFI_ERROR(allocate_pool(EfiLoaderData,sizeof(**h),(VOID **)h)));(*h)[0]=H(5);return EFI_SUCCESS;
+  }
+  *n=guid(g,&pg)?(app_mode==APP_DUPLICATE?2:1):2;
   CHECK(guid(g,&pg) || guid(g,&gg));CHECK(!EFI_ERROR(allocate_pool(EfiLoaderData,*n*sizeof(**h),(VOID **)h)));
   for(UINTN i=0;i<*n;i++)(*h)[i]=guid(g,&pg)?H(3+i):
     app_mode==APP_QUERY_FORWARD_REVERSED?H(6-i):H(5+i);
@@ -143,6 +165,8 @@ static EFI_STATUS EFIAPI handle(EFI_HANDLE h,EFI_GUID *g,VOID **p) {
   else if(h==H(8) && guid(g,&bg))*p=&owner_binding;
   else if(h==H(9) && guid(g,&lg))*p=&owner_image;
   else if((h==H(5) || h==H(6)) && guid(g,&gg))*p=&gops[(UINTN)h-5];
+  else if((h==H(5) || h==H(6)) && guid(g,&eag))*p=&edid_active[(UINTN)h-5];
+  else if((h==H(5) || h==H(6)) && guid(g,&edg))*p=&edid_discovered[(UINTN)h-5];
   else if(guid(g,&dg)) {
     if(h==H(2) && app_mode!=APP_NO_USB)*p=usb_path;
     else if(h==H(5))*p=(VOID *)(app_mode==APP_RTX_GOP || (disconnect_calls && app_mode==APP_HANDOFF_DISPLAY)?rtx_path:intel_path);
@@ -330,6 +354,18 @@ static EFI_STATUS EFIAPI file_open(EFI_FILE_PROTOCOL *f,EFI_FILE_PROTOCOL **out,
     CHECK(run_created && !report_bytes);target=3;
   } else if(v->kind==2 && !strcmp(path,"PROM.BIN")) {
     CHECK(mode&EFI_FILE_MODE_CREATE);CHECK(run_created && !prom_bytes);target=9;
+  } else if(v->kind==2 && !strcmp(path,"ACPI.BIN")) {
+    CHECK(mode&EFI_FILE_MODE_CREATE);CHECK(run_created && !capture_bytes[CAP_ACPI]);target=CAP_ACPI;
+  } else if(v->kind==2 && !strcmp(path,"SMBIOS.BIN")) {
+    CHECK(mode&EFI_FILE_MODE_CREATE);CHECK(run_created && !capture_bytes[CAP_SMBIOS]);target=CAP_SMBIOS;
+  } else if(v->kind==2 && !strcmp(path,"EDID.BIN")) {
+    CHECK(mode&EFI_FILE_MODE_CREATE);CHECK(run_created && !capture_bytes[CAP_EDID]);target=CAP_EDID;
+  } else if(v->kind==2 && !strcmp(path,"CONFIG.BIN")) {
+    CHECK(mode&EFI_FILE_MODE_CREATE);CHECK(run_created && !capture_bytes[CAP_CONFIG]);target=CAP_CONFIG;
+  } else if(v->kind==2 && !strcmp(path,"PCI.BIN")) {
+    CHECK(mode&EFI_FILE_MODE_CREATE);CHECK(run_created && !capture_bytes[CAP_PCI]);target=CAP_PCI;
+  } else if(v->kind==2 && !strcmp(path,"MMIO.BIN")) {
+    CHECK(mode&EFI_FILE_MODE_CREATE);CHECK(run_created && !capture_bytes[CAP_MMIO]);target=CAP_MMIO;
   } else if(v->kind==1) {
     for(int i=0;i<5;i++) {
       if(!originals[i].name)continue;
@@ -346,6 +382,7 @@ static EFI_STATUS EFIAPI file_info(EFI_FILE_PROTOCOL *f,EFI_GUID *g,UINTN *size,
   if(v->kind<3)info->Attribute=EFI_FILE_DIRECTORY;
   if(v->kind>=4 && v->kind<9)info->FileSize=originals[v->kind-4].firmware.size+(app_mode==APP_BAD_SIZE?1:0);
   if(v->kind==9)info->FileSize=prom_bytes;
+  if(v->kind>=CAP_ACPI && v->kind<=CAP_MMIO)info->FileSize=capture_bytes[v->kind];
   *size=sizeof(*info);return EFI_SUCCESS;
 }
 static EFI_STATUS EFIAPI file_read(EFI_FILE_PROTOCOL *f,UINTN *n,VOID *data) {
@@ -361,6 +398,11 @@ static EFI_STATUS EFIAPI file_write(EFI_FILE_PROTOCOL *f,UINTN *n,VOID *data) {
   if(v->kind==9) {
     CHECK(prom_bytes+*n<=sizeof(prom_file));memcpy(prom_file+prom_bytes,data,*n);
     prom_bytes+=*n;return EFI_SUCCESS;
+  }
+  if(v->kind>=CAP_ACPI && v->kind<=CAP_MMIO) {
+    CHECK(capture_bytes[v->kind]+*n<=sizeof(capture_files[v->kind]));
+    memcpy(capture_files[v->kind]+capture_bytes[v->kind],data,*n);
+    capture_bytes[v->kind]+=*n;return EFI_SUCCESS;
   }
   CHECK(v->kind==3);
   if(app_mode==APP_SHORT_WRITE && *n)(*n)--;
@@ -382,11 +424,45 @@ static EFI_STATUS EFIAPI file_flush(EFI_FILE_PROTOCOL *f) {
 static EFI_STATUS EFIAPI volume(EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *p,EFI_FILE_PROTOCOL **root) {
   CHECK(p==&fs);files[0].open=TRUE;*root=&files[0].protocol;return EFI_SUCCESS;
 }
+static void put32le(UINT8 *p,UINT32 v){memcpy(p,&v,4);}
+static void put64le(UINT8 *p,UINT64 v){memcpy(p,&v,8);}
+static void build_firmware_tables(void) {
+  memset(acpi_rsdp,0,sizeof(acpi_rsdp));memset(acpi_xsdt,0,sizeof(acpi_xsdt));
+  memset(acpi_facp,0,sizeof(acpi_facp));memset(acpi_dsdt,0,sizeof(acpi_dsdt));
+  memcpy(acpi_rsdp,"RSD PTR ",8);acpi_rsdp[15]=2;
+  put32le(acpi_rsdp+16,(UINT32)(UINTN)acpi_xsdt);
+  put32le(acpi_rsdp+20,sizeof(acpi_rsdp));
+  put64le(acpi_rsdp+24,(UINT64)(UINTN)acpi_xsdt);
+  memcpy(acpi_xsdt,"XSDT",4);put32le(acpi_xsdt+4,sizeof(acpi_xsdt));acpi_xsdt[8]=1;
+  put64le(acpi_xsdt+36,(UINT64)(UINTN)acpi_facp);
+  put64le(acpi_xsdt+44,(UINT64)(UINTN)acpi_dsdt);
+  memcpy(acpi_facp,"FACP",4);put32le(acpi_facp+4,sizeof(acpi_facp));acpi_facp[8]=6;
+  memcpy(acpi_dsdt,"DSDT",4);put32le(acpi_dsdt+4,sizeof(acpi_dsdt));acpi_dsdt[8]=2;
+  memset(smbios_table,0,sizeof(smbios_table));
+  smbios_table[0]=0;smbios_table[1]=0x12;smbios_table[2]=0;smbios_table[3]=1;
+  memcpy(smbios_table+0x12,"Fixture Vendor",14);
+  memcpy(smbios_table+0x22,"\x7f\x04\x00\x00\x00\x00",6);
+  memset(smbios_eps,0,sizeof(smbios_eps));
+  memcpy(smbios_eps,"_SM3_",5);smbios_eps[6]=0x18;smbios_eps[7]=3;smbios_eps[8]=2;smbios_eps[9]=0;
+  smbios_eps[10]=1;put32le(smbios_eps+12,sizeof(smbios_table));
+  put64le(smbios_eps+16,(UINT64)(UINTN)smbios_table);
+  config_tables[0].VendorGuid=acpi_guid;config_tables[0].VendorTable=acpi_rsdp;
+  config_tables[1].VendorGuid=smbios3_guid;config_tables[1].VendorTable=smbios_eps;
+  memset(edid_blob,0,sizeof(edid_blob));
+  edid_blob[0]=0;edid_blob[1]=0xff;edid_blob[2]=0xff;edid_blob[3]=0xff;
+  edid_blob[4]=0xff;edid_blob[5]=0xff;edid_blob[6]=0xff;edid_blob[7]=0;edid_blob[8]=0x30;
+  edid_blob[9]=0xae;edid_blob[0x10]=1;edid_blob[0x12]=0x95;edid_blob[0x13]=0x1e;
+  edid_blob[0x15]=0x1e;edid_blob[0x16]=0xa0;edid_blob[0x17]=0x50;
+  edid_blob[0x18]=0x20;edid_blob[0x19]=0x1a;edid_blob[0x1a]=0x26;edid_blob[0x1b]=0x30;
+  memset(edid_active,0,sizeof(edid_active));memset(edid_discovered,0,sizeof(edid_discovered));
+  edid_active[0].SizeOfEdid=sizeof(edid_blob);edid_active[0].Edid=edid_blob;
+}
 static void app_setup(enum app_case mode) {
   setup(mode==APP_BME || mode==APP_HANDOFF_BME?BME_READBACK_FAIL:mode==APP_DIRTY?FWSEC_TIMEOUT:mode==APP_UNMAP?UNMAP_FAIL:mode==APP_SELECTOR?SELECTOR_LOST:
     mode==APP_FWSEC_NO_WPR?PIO_UNAVAILABLE_NO_WPR:mode==APP_FWSEC_PIO_UNAVAILABLE?PIO_UNAVAILABLE:SUCCESS);
-  app_mode=mode;memcpy(config,captured_config,sizeof(config));
+  app_mode=mode;memcpy(config,captured_config,sizeof(captured_config));
   memset(&st,0,sizeof(st));memset(&rt,0,sizeof(rt));memset(files,0,sizeof(files));memset(&loaded,0,sizeof(loaded));
+  memset(capture_bytes,0,sizeof(capture_bytes));memset(capture_files,0,sizeof(capture_files));
   exclusive_calls=close_protocol_calls=key_calls=watchdog_calls=report_bytes=file_closes=0;prom_bytes=0;
   query_calls=0;query_allocation=NULL;
   disconnect_calls=0;bound=mode>=APP_HANDOFF && mode!=APP_MASTER_ENABLE_ERROR_CLEAR_BAD;
@@ -400,6 +476,8 @@ static void app_setup(enum app_case mode) {
   exclusive=halted=key_sent=key_reset=prompt=run_created=owner_raced=FALSE;current_tpl=TPL_APPLICATION;
   st.BootServices=&bs;st.RuntimeServices=&rt;st.ConOut=&conout;st.ConIn=&conin;
   st.ConsoleOutHandle=mode==APP_QUERY_OTHER_CONSOLE?H(7):H(6);
+  build_firmware_tables();
+  st.ConfigurationTable=config_tables;st.NumberOfTableEntries=firmware_table_entries;
   rt.GetVariable=get_variable;conout.OutputString=app_output;conin.Reset=input_reset;conin.ReadKeyStroke=read_key;
   bs.Stall=app_stall;bs.SetWatchdogTimer=watchdog;bs.HandleProtocol=handle;bs.LocateHandleBuffer=locate;
   bs.FreePool=app_free_pool;
@@ -409,7 +487,7 @@ static void app_setup(enum app_case mode) {
   pci.Pci.Read=app_read_config;pci.Attributes=mode==APP_DECODE_NO_API?NULL:attributes;
   replacement_pci=pci;replacement_pci.Pci.Read=replacement_read;replacement_pci.Pci.Write=replacement_write;
   loaded.DeviceHandle=H(2);fs.OpenVolume=volume;
-  for(int i=0;i<10;i++) {
+  for(int i=0;i<16;i++) {
     files[i].kind=i;files[i].protocol.Open=file_open;files[i].protocol.Close=file_close;
     files[i].protocol.GetInfo=file_info;files[i].protocol.Read=file_read;
     files[i].protocol.Write=file_write;files[i].protocol.Flush=file_flush;
@@ -548,7 +626,7 @@ int main(int argc,char **argv) {
       }
       if(mode>=APP_HANDOFF)CHECK(!disconnect_calls && bound && !exclusive_calls);
     }
-    if(!halted){CHECK(!exclusive && !fake.pool_live);for(int i=0;i<10;i++)CHECK(!files[i].open);}
+    if(!halted){CHECK(!exclusive && !fake.pool_live);for(int i=0;i<16;i++)CHECK(!files[i].open);}
     CHECK(!fake.pio_reads && !fake.pio_writes && !fake.dmem_reads);
     CHECK(current_tpl==TPL_APPLICATION);printf("EFI app %s: %s PASS\n",app_names[mode],halted?"halted with retained resources":"returned cleanly");
     dispose_host_fixture();

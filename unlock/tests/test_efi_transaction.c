@@ -63,7 +63,7 @@ static TEST_BUFFER buffers[MAX_BUFFERS];
 static TEST_POOL pools[MAX_POOLS];
 static EFI_BOOT_SERVICES bs;
 static EFI_PCI_IO_PROTOCOL pci;
-static UINT8 config[256],prom[1024*1024];
+static UINT8 config[4096],prom[1024*1024];
 static UINT32 core_captured_config[64];
 static BOOLEAN core_use_capture;
 static UINT32 registers[0x1000000/4];
@@ -407,7 +407,7 @@ static VOID setup(enum scenario mode) {
   memcpy((UINT8 *)registers+0x300000,prom,sizeof(prom));
   GuInit(&bs,&pci);Gu.bar_base=0x84000000;Gu.bar_size=sizeof(registers);
 #ifdef GU_EXPERIMENTAL_3090
-  if(core_use_capture)memcpy(config,core_captured_config,sizeof(config));
+  if(core_use_capture)memcpy(config,core_captured_config,sizeof(core_captured_config));
   Gu.bar_base=GU_BAR0_BASE;
 #endif
   Gu.pcie_cap=0x78;Gu.pcie_version=2;Gu.pm_cap=0x60;Gu.msi_cap=0x68;Gu.msix_cap=0;

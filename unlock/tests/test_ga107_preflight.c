@@ -26,6 +26,14 @@ static EFI_STATUS EFIAPI ga107_locate(EFI_LOCATE_SEARCH_TYPE t,EFI_GUID *g,VOID 
   *n=1;CHECK(!EFI_ERROR(allocate_pool(EfiLoaderData,sizeof(**h),(VOID **)h)));(*h)[0]=H(5);
   return EFI_SUCCESS;
 }
+/* One allowlisted register can be unreadable on real silicon; the capture
+   must record the failure instead of poisoning the whole stage. */
+static UINT32 unreadable_mmio=0xffffffffU;
+static EFI_STATUS EFIAPI ga107_mem_read(EFI_PCI_IO_PROTOCOL *p,EFI_PCI_IO_PROTOCOL_WIDTH w,
+    UINT8 bar,UINT64 offset,UINTN count,VOID *value) {
+  if(w==EfiPciIoWidthUint32 && count==1 && offset==unreadable_mmio)return EFI_DEVICE_ERROR;
+  return read_memory(p,w,bar,offset,count,value);
+}
 /* Synthetic GA107 config space: identity, PM/MSI/PCIe/MSI-X chain, BAR0 and
    ROM decode off. Revision and the MSI-X capability value are parameters so
    the test can show they are recorded rather than pinned. */
@@ -56,8 +64,10 @@ static void ga107_config(UINT32 revision,UINT32 msix) {
   *(UINT32 *)(config+0xc8)=msix;
 }
 static void ga107_setup(UINT32 revision,UINT32 msix) {
+  firmware_table_entries=2;
   app_setup(APP_SUCCESS);
   ga107_config(revision,msix);
+  *(UINT32 *)(config+0x100)=0xdeadbeefU;
   registers[0]=0xb77000a1U;
   registers[0x1183a4/4]=0x1800U;
   registers[PLM/4]=0xffffff8fU;
@@ -77,6 +87,14 @@ static EFI_STATUS ga107_run(void) {
   CHECK(!key_calls && !attribute_enables && !prompt && !halted);
   CHECK(!Gu.profile_verified && !Gu.prom_verified);
   return result;
+}
+static BOOLEAN contains(const UINT8 *Haystack,UINTN Size,const char *Needle) {
+  UINTN n=strlen(Needle);
+  for(UINTN i=0;i+n<=Size;i++)if(!memcmp(Haystack+i,Needle,n))return TRUE;
+  return FALSE;
+}
+static UINT32 capture_dword(const int Kind,UINTN Offset) {
+  UINT32 value=0;memcpy(&value,capture_files[Kind]+Offset,4);return value;
 }
 int main(void) {
   ga107_setup(0xa1,0x00050011);CHECK(ga107_run()==EFI_NOT_READY);
@@ -99,6 +117,51 @@ int main(void) {
   CHECK(strstr(report_text,"GA107 fuses: block not probed"));
   CHECK(strstr(report_text,"PCI display[0]") && strstr(report_text,"GA107 iGPU: absent"));
   CHECK(strstr(report_text,"GOP[0] pci status="));
+  CHECK(strstr(report_text,"CHECK stage=firmware-tables status=0"));
+  CHECK(strstr(report_text,"CHECK stage=full-capture status=0"));
+  CHECK(strstr(report_text,"GA107 firmware tables: entries=2 acpi_rsdp=1 smbios3=1"));
+  CHECK(strstr(report_text,"GA107 ACPI: tables=3 bytes=420 entry=XSDP"));
+  CHECK(strstr(report_text,"GA107 ACPI file: name=ACPI.BIN bytes=420 status=0"));
+  CHECK(capture_bytes[CAP_ACPI]==420 && !memcmp(capture_files[CAP_ACPI],"GUACPI01",8));
+  CHECK(contains(capture_files[CAP_ACPI],capture_bytes[CAP_ACPI],"FACP"));
+  CHECK(contains(capture_files[CAP_ACPI],capture_bytes[CAP_ACPI],"DSDT"));
+  CHECK(strstr(report_text,"GA107 SMBIOS: source=SMBIOS3 major=3 minor=2 structures=2 bytes=40"));
+  CHECK(strstr(report_text,"GA107 SMBIOS file: name=SMBIOS.BIN bytes=60 status=0"));
+  CHECK(capture_bytes[CAP_SMBIOS]==60 && !memcmp(capture_files[CAP_SMBIOS],"GUSMBIOS",8));
+  CHECK(capture_files[CAP_SMBIOS][8]==3 && capture_files[CAP_SMBIOS][20]==0);
+  CHECK(strstr(report_text,"GA107 EDID: records=1 bytes=128 source=active"));
+  CHECK(strstr(report_text,"GA107 EDID file: name=EDID.BIN bytes=156 status=0"));
+  CHECK(capture_bytes[CAP_EDID]==156 && !memcmp(capture_files[CAP_EDID],"GUEDID01",8));
+  CHECK(capture_dword(CAP_EDID,8)==1 && capture_dword(CAP_EDID,16)==1);
+  CHECK(capture_dword(CAP_EDID,20)==128 && capture_dword(CAP_EDID,24)==28);
+  CHECK(!memcmp(capture_files[CAP_EDID]+28,edid_blob,8));
+  CHECK(strstr(report_text,"GA107 config dump: name=CONFIG.BIN bytes=4096 valid=4096 status=0"));
+  CHECK(capture_bytes[CAP_CONFIG]==4096);
+  CHECK(capture_dword(CAP_CONFIG,0)==GU_BOARD_ID && capture_dword(CAP_CONFIG,0x2c)==GU_BOARD_SUBSYSTEM);
+  CHECK(capture_dword(CAP_CONFIG,0x100)==0xdeadbeefU);
+  CHECK(strstr(report_text,"GA107 PCI inventory: handles=1 recorded=1 failed=0"));
+  CHECK(strstr(report_text,"GA107 PCI file: name=PCI.BIN bytes=288 status=0"));
+  CHECK(capture_bytes[CAP_PCI]==288 && !memcmp(capture_files[CAP_PCI],"GUPCI001",8));
+  CHECK(capture_dword(CAP_PCI,8)==1 && capture_dword(CAP_PCI,12)==272);
+  CHECK(capture_dword(CAP_PCI,16)==0 && capture_dword(CAP_PCI,24)==GU_BOARD_ID);
+  CHECK(capture_dword(CAP_PCI,32)==capture_dword(CAP_CONFIG,0));
+  CHECK(strstr(report_text,"GA107 MMIO allowlist: entries=11 failed=0"));
+  CHECK(strstr(report_text,"GA107 MMIO file: name=MMIO.BIN bytes=192 status=0"));
+  CHECK(capture_bytes[CAP_MMIO]==192 && !memcmp(capture_files[CAP_MMIO],"GUMMIO01",8));
+  BOOLEAN ss0=FALSE,memory=FALSE;
+  for(UINTN i=0;i<11;i++) {
+    UINT32 offset=capture_dword(CAP_MMIO,16+i*16),value=capture_dword(CAP_MMIO,20+i*16);
+    if(offset==0x82381c && value==0x03000062U)ss0=TRUE;
+    if(offset==0x1183a4 && value==0x1800U)memory=TRUE;
+  }
+  CHECK(ss0 && memory);
+  UINT32 probe=0;
+  CHECK(!EFI_ERROR(GuRead32Optional(0x82381c,&probe)) && probe==0x03000062U);
+  CHECK(EFI_ERROR(GuRead32Optional(0x1000004,&probe)));
+  CHECK(!Gu.fault);
+  CHECK(!EFI_ERROR(GuConfigReadOptional(&pci,EfiPciIoWidthUint32,0x100,&probe)) && probe==0xdeadbeefU);
+  CHECK(EFI_ERROR(GuConfigReadOptional(&pci,EfiPciIoWidthUint32,0x1000,&probe)));
+  CHECK(!Gu.fault);
   dispose_host_fixture();
   puts("PASS GA107 capture: unpinned identity/BAR/PROM recorded; no writes, DMA, reset or ownership");
 
@@ -165,5 +228,42 @@ int main(void) {
   CHECK(!strstr(report_text,"GA107 BAR0:") && !strstr(report_text,"GA107 PROM sha256="));
   ga107_bar_len=0x1000000;dispose_host_fixture();
   puts("PASS GA107 rejects an aperture too small for the PROM window without reading it");
+
+  /* Firmware without ACPI/SMBIOS configuration tables still produces
+     self-describing, empty capture files and does not fail the run. */
+  ga107_setup(0xa1,0x00050011);st.NumberOfTableEntries=0;CHECK(ga107_run()==EFI_NOT_READY);
+  CHECK(strstr(report_text,"GA107 firmware tables: entries=0 acpi_rsdp=0 smbios3=0"));
+  CHECK(strstr(report_text,"GA107 ACPI: tables=0 bytes=16 entry=none"));
+  CHECK(strstr(report_text,"GA107 ACPI file: name=ACPI.BIN bytes=16 status=0"));
+  CHECK(strstr(report_text,"GA107 SMBIOS: source=none major=0 minor=0 structures=0 bytes=0"));
+  CHECK(strstr(report_text,"GA107 SMBIOS file: name=SMBIOS.BIN bytes=20 status=0"));
+  CHECK(capture_bytes[CAP_ACPI]==16 && !memcmp(capture_files[CAP_ACPI],"GUACPI01",8));
+  CHECK(capture_bytes[CAP_SMBIOS]==20 && !memcmp(capture_files[CAP_SMBIOS],"GUSMBIOS",8));
+  CHECK(capture_files[CAP_SMBIOS][8]==0);
+  dispose_host_fixture();
+  puts("PASS GA107 records empty firmware tables and keeps capturing");
+
+  /* A single unreadable allowlisted register is recorded, not fatal: MMIO.BIN
+     still lists every offset and the run proceeds to the next stage. */
+  ga107_setup(0xa1,0x00050011);unreadable_mmio=0x1fa828U;pci.Mem.Read=ga107_mem_read;
+  CHECK(EFI_ERROR(efi_main(H(1),&st)));
+  CHECK(strstr(report_text,"GA107 MMIO allowlist: entries=11 failed=1"));
+  CHECK(strstr(report_text,"CHECK stage=full-capture status=0"));
+  /* The open-ended capture tolerates the failure, but the mandatory cold
+     state read faults and must refuse with EFI_DEVICE_ERROR. */
+  CHECK(strstr(report_text,"CHECK stage=diagnostic-cold-state status=0x8000000000000007"));
+  CHECK(strstr(report_text,"GA107 PROM sha256="));
+  CHECK(capture_bytes[CAP_MMIO]==192);
+  BOOLEAN recorded=FALSE,ss0_ok=FALSE;
+  for(UINTN i=0;i<11;i++) {
+    UINT32 offset=capture_dword(CAP_MMIO,16+i*16),value=capture_dword(CAP_MMIO,20+i*16),
+      status=capture_dword(CAP_MMIO,24+i*16);
+    if(offset==0x1fa828 && !value && status)recorded=TRUE;
+    if(offset==0x82381c && value==0x03000062U)ss0_ok=TRUE;
+  }
+  CHECK(recorded && ss0_ok);
+  unreadable_mmio=0xffffffffU;
+  dispose_host_fixture();
+  puts("PASS GA107 records an unreadable allowlisted register without aborting the capture");
   return 0;
 }

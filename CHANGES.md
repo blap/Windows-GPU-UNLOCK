@@ -50,6 +50,22 @@
   the ROM tail, not a code difference: this comparison proves the two reads are
   consistent, not that the image is authentic, so it does not by itself rule out
   a modified VBIOS that both paths would report identically.
+- Capture the whole safe read-only set in one boot instead of one run per
+  question. Two new GA107 stages: `firmware-tables` (right after `secure-boot`,
+  before `target`, because it only walks firmware RAM) writes up to 33 ACPI
+  tables to `ACPI.BIN` and the SMBIOS table to `SMBIOS.BIN` (SMBIOS3 preferred,
+  2.x fallback, real end-of-table walk); `full-capture` (after `bar0`, so the
+  MMIO reads know the discovered BAR size, and before `prom`) writes
+  `CONFIG.BIN` (4 KiB of config space), `PCI.BIN` (every `EFI_PCI_IO`: BDF,
+  identity, 256 config bytes), `EDID.BIN` (active, else discovered; up to 4
+  blobs of 128-4096 bytes) and `MMIO.BIN` (11 fixed offsets only). Every file is
+  self-describing (ASCII magic + little-endian header) so an empty capture is
+  still a valid file. New `GuRead32Optional`/`GuConfigReadOptional` do not set
+  `Gu.fault`: a missing table, an EDID-less panel or an unreadable register is
+  logged and recorded with value 0 plus its status instead of aborting, so
+  `full-capture` still passes and only log/file I/O failure fails the run.
+  Explicit exclusions: fuse block, PMU/clock/thermal, BAR1/BAR3, PROM beyond
+  the 1 MiB window, and any write, reset, FLR, DMA or driver release.
 
 ## Unreleased — preserve captured state in host qualification fixtures
 
