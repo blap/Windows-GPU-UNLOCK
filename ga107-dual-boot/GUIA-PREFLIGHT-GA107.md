@@ -4,8 +4,9 @@ Guia operacional para rodar `RTX3050-6GB-LAPTOP-PREFLIGHT.EFI` numa
 **RTX 3050 6GB Laptop (GA107, `10de:25ec`)** e devolver o relatório.
 
 O app é **somente leitura**: não escreve em MMIO/config, não faz DMA, reset,
-FLR nem libera o driver. Ele grava **um único arquivo**, `REPORT.TXT`, no
-próprio pendrive, e devolve o controle ao firmware.
+FLR nem libera o driver. Ele grava dois arquivos no próprio pendrive,
+`REPORT.TXT` e `RUNnn/PROM.BIN` (a janela de 1 MiB da PROM), e devolve o
+controle ao firmware.
 
 > O binário não é assinado. Com Secure Boot ligado o firmware recusa
 > executá-lo — não há como contornar isso a partir do app. Ou você desliga o
@@ -230,6 +231,70 @@ caminho de leitura no rabo da ROM, não no código.
 
 Isso mostra que as duas leituras são **consistentes**; não prova que a VBIOS é
 autêntica, porque uma imagem modificada apareceria igual nos dois caminhos.
+
+### 6.3 SS0/SS1: o que são e o que **não** dizem
+
+`SS0` e `SS1` são lidos de `BAR0+0x82381c` e `BAR0+0x823820`, no bloco GC6
+island *always-on* (offsets tirados dos headers 610.43.03 citados em
+`unlock/vendor/gfw_eval.h`). São **estado escrito pelo firmware no POST** e
+lidos pelo driver — os "selectors" que o caminho de escrita experimental
+sobrescreve com `SS0=0x88888888` / `SS1=0x8`.
+
+Não são bit de trava, ID de chip nem valor estável:
+
+| Máquina | chip | SS0 | SS1 |
+|---|---|---|---|
+| este notebook, RUN00 | `0xb77000a1` | `0x74747025` | `6` |
+| este notebook, RUN03 | `0xb77000a1` | `0x74747021` | `6` |
+| 3090 (perfis stock do repo) | `0xb72000a1` | `0x03100062` / `0x03000062` | — |
+| 3090 (B550M) | `0xb72000a1` | `0x01320155` | `6` |
+| 3090 Ti (B660M) | `0xb72000a1` | `0x02165162` | `7` |
+| 3080 (candidato) | `0xb72000a1` | `0x74140020` | `7` |
+| 3060 (H610M) | `0xb76000a1` | `0x06204001` / `0x06206001` | `6` / `4` |
+
+O valor muda entre boots na mesma placa — inclusive nos 3090, que é por isso
+que os perfis usam `entryLatched*` em vez de exigir um valor fixo. No GA107,
+`0x74747025` (RUN00) e `0x74747021` (RUN03) diferem só no byte baixo.
+
+Portanto a classificação correta do GA107 é: **token opaco de entrada**, não um
+indicador de "travado/destravado". O que dá para afirmar:
+
+- a leitura é real, não falha: `GuRead32` retorna `0xffffffff` em erro e
+  `0xffffffff` é rejeitado explicitamente pelo latch;
+- não é sentinela de escrita (`0x88888888`), nem de falha (`0xbadf0000`), nem
+  alias do PROM (o valor não existe em `PROM.BIN`);
+- `SS1=6` está dentro da faixa aceita pelo código (`SS1<=0xf`).
+
+Comparar esse valor com o "stock GA102" não classifica nada: são placas e
+firmwares diferentes, e o próprio GA102 aparece com dois valores no repo.
+Qualquer perfil baseado em valor fixo de SS0 seria rejeitado nesta máquina.
+
+### 6.4 Por que não existe caminho de escrita seguro hoje
+
+Não é só uma escolha conservadora — o artefato GA107 não tem caminho de escrita:
+
+- `build.ps1` recusa `-ExperimentalUnlock`/`-StockProfile` com `Gpu=GA107-25EC`.
+- `port.h:49-62` força `GU_PREFLIGHT_ONLY=1` e gera `#error` se GA107 aparecer
+  com `GU_EXPERIMENTAL_3090` ou `GU_HOST_WRITE_TEST`; `GuWrite32` retorna antes
+  de qualquer `Mem.Write`.
+- `ColdCheck` retorna `EFI_NOT_READY` para GA107 antes de verificar perfil, e
+  `Gu.profile_verified` permanece falso; todo guard de escrita exige esse bit.
+- O PROM do GA107 é `pinned=0` (sem hash revisado), então `Gu.prom_verified`
+  nunca fica verdadeiro.
+
+Mesmo que esses guardas fossem afrouxados, faltaria a evidência que o caminho
+experimental usa nas placas desktop:
+
+1. layout de firmware da GA107 (faixas `nonwpr`/`wpr`/`heap`/`gsp`/`boot`/`frts`)
+   — o existente é GA102;
+2. endereço de patch de FRTS e tamanho de WPR2 específicos da GA107;
+3. comportamento de FLR validado neste notebook híbrido (painel pela iGPU/mux);
+4. procedimento de recuperação caso o GFW não volte — no desktop um power cycle
+   resolve; num notebook a bateria é interna.
+
+Nada disso se obtém sem mais leituras e sem risco, e nenhuma delas é necessária
+para responder à pergunta original (a iGPU reativa e o hardware está saudável).
+O alvo segue read-only.
 
 ## 7. O que enviar de volta
 
