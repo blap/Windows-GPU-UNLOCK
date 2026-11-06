@@ -272,6 +272,7 @@ Não são bit de trava, ID de chip nem valor estável:
 | este notebook, RUN03 | `0xb77000a1` | `0x74747021` | `6` |
 | este notebook, RUN04 | `0xb77000a1` | `0x74747021` | `7` |
 | este notebook, RUN05 | `0xb77000a1` | `0x74747025` | `6` |
+| este notebook, RUN06 | `0xb77000a1` | `0x74747021` | `6` |
 | 3090 (perfis stock do repo) | `0xb72000a1` | `0x03100062` / `0x03000062` | — |
 | 3090 (B550M) | `0xb72000a1` | `0x01320155` | `6` |
 | 3090 Ti (B660M) | `0xb72000a1` | `0x02165162` | `7` |
@@ -311,9 +312,14 @@ Não é só uma escolha conservadora — o artefato GA107 não tem caminho de es
 Mesmo que esses guardas fossem afrouxados, faltaria a evidência que o caminho
 experimental usa nas placas desktop:
 
-1. layout de firmware da GA107 (faixas `nonwpr`/`wpr`/`heap`/`gsp`/`boot`/`frts`)
-   — o existente é GA102;
-2. endereço de patch de FRTS e tamanho de WPR2 específicos da GA107;
+1. layout de firmware da GA107 — a ponta já foi medida na RUN06
+   (`wpr_end=0x17ff00000`, `frts=0x17fe00000`, seção 6.5); faltam as faixas
+   seguintes (`boot`/`gsp`/`heap`/`nonwpr`), que dependem do tamanho do booter
+   lido do ROM, e não do MMIO do boot frio;
+2. endereço de patch de FRTS e tamanho de WPR2 — o parser do ROM já acha o
+   descritor FWSEC v3 e a assinatura da versão de fuse; falta confirmar em
+   hardware que o FWSEC grava `wpr_lo=0x17fe000`/`hi=0x17ff000` e sai com
+   scratch sem erro;
 3. comportamento de FLR validado neste notebook híbrido (painel pela iGPU/mux);
 4. procedimento de recuperação caso o GFW não volte — no desktop um power cycle
    resolve; num notebook a bateria é interna.
@@ -322,7 +328,34 @@ Nada disso se obtém sem mais leituras e sem risco, e nenhuma delas é necessár
 para responder à pergunta original (a iGPU reativa e o hardware está saudável).
 O alvo segue read-only.
 
-### 6.5 Formato dos binários e limites da captura
+### 6.5 Layout de firmware medido no hardware (RUN06)
+
+A RUN06 incluiu os insumos de `unlock_transaction_layout` e a linha
+`GA107 layout estimate` reproduziu no próprio firmware o cálculo do kernel:
+
+| Insumo | Offset | Valor cru | Interpretação |
+|---|---|---|---|
+| `fb_mb` | `0x1183a4` | `0x1800` | 6 GiB de FB utilizável |
+| `vga` | `0x625f04` | `0x1` | bit 3 limpo → base padrão `FB − 1 MiB` |
+| `mmu_plm` | `0x1fa7c8` | `0x45cb8f` | bit 0 ligado, trava de MMU ativa |
+| `mmu_lo` | `0x1fa82c` | `0x100000` | `VAL<<12` = `0x10000000` (256 MiB) |
+| `mmu_hi` | `0x1fa830` | `0x16ffff0` | `VAL<<12` = `0x16ffff000`, **não** é o topo do FB |
+| `wpr2_lo` | `0x1fa824` | `0x1ffffe00` | `wpr2_hi=0` → WPR2 desligado no boot frio |
+
+Com isso o cálculo do kernel dá `vga_base=wpr_end=0x17ff00000` e
+`frts=0x17fe00000`, exatamente o valor previsto e igual ao log de uma
+`10de:25ec` Dell com o mesmo caminho. A trava de MMU cai em `0x16ffff000`
+(≈256 MiB abaixo do topo), então o kernel imprime `mmu lock ignored: high
+address is not the FB top` e usa a reserva padrão — o `frts` **não** é
+deslocado por ela. O `wpr2_lo` de boot (`0x1ffffe00`, com `hi=0`) é o estado
+desligado: depois do FWSEC ele deve virar `lo=0x17fe000`/`hi=0x17ff000`, que é
+justamente o par que o caminho de escrita valida (`wpr_lo>>4 == frts>>12`).
+
+A RUN06 é a primeira em que os 19 offsets foram lidos sem falha
+(`entries=19 failed=0`), então o layout deixou de ser estimativa de documento e
+passou a ter medição da placa.
+
+### 6.6 Formato dos binários e limites da captura
 
 Todos os arquivos são little-endian e começam por um magic ASCII, então uma
 captura vazia ainda é um arquivo válido e identificável.
