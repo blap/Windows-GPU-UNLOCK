@@ -17,7 +17,10 @@ IDENTITY = ('gpu', 'pci', 'compute_capability', 'cuda_runtime',
             'cuda_driver_api', 'cublas')
 CARDS = {'NVIDIA GeForce RTX 3090': '3090',
          'NVIDIA GeForce RTX 3090 Ti': '3090ti',
-         'NVIDIA GeForce RTX 3070 Ti': '3070ti'}
+         'NVIDIA GeForce RTX 3070 Ti': '3070ti',
+         'NVIDIA GeForce RTX 3050 6GB Laptop GPU': '3050'}
+# Laptop firmware exposes no settable power limit; everything else must be numeric.
+NO_POWER_LIMIT = 'NVIDIA GeForce RTX 3050 6GB Laptop GPU'
 
 
 def require(condition, message):
@@ -78,8 +81,12 @@ def context_key(context):
     executable = f'bin/compute-benchmark-{CARDS[settings[0]]}.exe'
     require(executable in normalized, 'Missing selected benchmark executable hash')
     # Match recorded power/clock limits, but never infer actual clocks from them.
+    power_available = settings[0] == NO_POWER_LIMIT and settings[3] == '[N/A]'
+    require(power_available or (re.fullmatch(r'[0-9]+(?:\.[0-9]+)?', settings[3])
+                                and float(settings[3]) > 0),
+            'Power and maximum clock settings must be available')
     require(all(re.fullmatch(r'[0-9]+(?:\.[0-9]+)?', value)
-                and float(value) > 0 for value in settings[3:]),
+                and float(value) > 0 for value in settings[4:]),
             'Power and maximum clock settings must be available')
     runtime = context.get('runtime')
     require(isinstance(runtime, dict) and runtime.get('gpu_workload_run') is False,

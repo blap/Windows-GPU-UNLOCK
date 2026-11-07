@@ -30,10 +30,14 @@ function nvidia-smi {
     $gpu = $global:GpuUnlockRunnerTestState.Gpu
     if ($query -like '*power.limit*') {
         $global:GpuUnlockRunnerTestState.SettingsCalls++
-        $power = '350.00'
-        if ($global:GpuUnlockRunnerTestState.Scenario -eq 'settings-change' -and $global:GpuUnlockRunnerTestState.SettingsCalls -gt 1) { $power = '300.00' }
+        # The laptop GPU firmware exposes no settable power limit.
+        $power = if ($gpu -eq 'NVIDIA GeForce RTX 3050 6GB Laptop GPU') { '[N/A]' } else { '350.00' }
+        $sm = '2100'
+        if ($global:GpuUnlockRunnerTestState.Scenario -eq 'settings-change' -and $global:GpuUnlockRunnerTestState.SettingsCalls -gt 1) {
+            if ($gpu -eq 'NVIDIA GeForce RTX 3050 6GB Laptop GPU') { $sm = '2000' } else { $power = '300.00' }
+        }
         if ($global:GpuUnlockRunnerTestState.Scenario -eq 'wrong-settings-gpu') { $gpu = 'NVIDIA GeForce RTX 4090' }
-        return "$gpu, 00000000:01:00.0, 617.14, $power, 2100, 9751"
+        return "$gpu, 00000000:01:00.0, 617.14, $power, $sm, 9751"
     }
     if ($query -like '*utilization.gpu*') {
         if ($global:GpuUnlockRunnerTestState.Scenario -eq 'wrong-gpu') { $gpu = 'NVIDIA GeForce RTX 4090' }
@@ -47,8 +51,8 @@ try {
     $benchmarks = foreach ($name in @('fp32_pedantic','fp16_tensor_fp32_accumulate','bf16_tensor_fp32_accumulate','tf32_tensor_fp32_accumulate')) {
         [pscustomobject]@{name=$name;n=4096;samples=30;warmup_seconds=2;median_ms=2;min_ms=1.9;max_ms=2.1;gflops=(2.0*4096*4096*4096/2e6);reference_checked=$true}
     }
-    $cards = @{'3090'='NVIDIA GeForce RTX 3090';'3090ti'='NVIDIA GeForce RTX 3090 Ti';'3070ti'='NVIDIA GeForce RTX 3070 Ti'}
-    foreach ($card in @('3090','3090ti','3070ti')) {
+    $cards = @{'3090'='NVIDIA GeForce RTX 3090';'3090ti'='NVIDIA GeForce RTX 3090 Ti';'3070ti'='NVIDIA GeForce RTX 3070 Ti';'3050'='NVIDIA GeForce RTX 3050 6GB Laptop GPU'}
+    foreach ($card in @('3090','3090ti','3070ti','3050')) {
     foreach ($scenario in @('preflight','success','telemetry-failure','settings-change','wrong-gpu','wrong-settings-gpu','missing-selected-hash','duplicate-selected-hash',
         'override-blocked','override-other-blocked','old-inspect','inspect-flag-string','inspect-flag-false','inspect-protocol-string',
         'missing-tf32','duplicate-mode','trial-flag-false','trial-flag-string','trial-flag-missing','trial-protocol-string')) {
@@ -87,6 +91,8 @@ try {
         if ($scenario -eq 'missing-selected-hash') { $manifest = @($manifest[1]) }
         if ($scenario -eq 'duplicate-selected-hash') { $manifest += $manifest[0] }
         $manifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $caseRoot 'build-manifest.json') -Encoding utf8
+        # The runner validates trial metadata against the built runtime record.
+        $baseInspect | Set-Content -LiteralPath (Join-Path $caseRoot 'runtime-verification.json') -Encoding utf8
         $failed = $false
         # Exercise the default 3090 invocation as well as explicit other cards.
         $cardArguments = @{}

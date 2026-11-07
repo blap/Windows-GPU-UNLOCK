@@ -18,9 +18,12 @@
 환경을 자동으로 바꾸지 않고 실행을 거부합니다. `tf32_allowed`는 이 환경 정책의
 허용 여부이며, GPU 언락 상태를 측정한 값이 아닙니다.
 
-빌드와 실행에 `-Card 3090|3090ti|3070ti`를 지정해 RTX 3090(기본값)·3090 Ti·3070 Ti를
-선택합니다. 각 실행물은 해당 모델이 PCI `0000:01:00.0`에 있어야 합니다.
-이는 측정 대상 선택이며 EFI 호환성 판정이 아닙니다.
+빌드와 실행에 `-Card 3090|3090ti|3070ti|3050`을 지정해 RTX 3090(기본값)·3090 Ti·
+3070 Ti·RTX 3050 6GB Laptop GPU를 선택합니다. 각 실행물은 해당 모델이
+PCI `0000:01:00.0`에 있어야 합니다. 이는 측정 대상 선택이며 EFI 호환성 판정이
+아닙니다. 노트북 GPU 펌웨어는 설정 가능한 전력 제한을 노출하지 않으므로 context에
+`[N/A]`를 기록합니다. 최대 SM·메모리 클럭 설정은 이 모델에도 계속 필요하며, 다른
+모델은 숫자 전력 제한이 계속 필요합니다.
 결과 검증은 원본처럼 출력 첫·마지막 원소 확인에 한정됩니다.
 
 CUDA 12.6 redist는 NVIDIA 공식 서버에서 해시·크기를 확인해 프로젝트 폴더에만 준비합니다. 드라이버·ComfyUI·시스템 PATH를 변경하지 않습니다. 다운로드 용량과 디스크 공간이 필요합니다.
@@ -33,6 +36,14 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\benchmark\run-benchmar
 ```
 
 실측 빌드는 VS2019 BuildTools MSVC14.29를 사용했습니다. 다른 위치는 `build.ps1 -VcVars <vcvars64.bat>`로 지정합니다. CUDA 12.6과 호환되는 MSVC를 사용하세요. setup은 기존 packages 폴더를 덮어쓰지 않으므로 새 디렉터리에서 처음 한 번 실행합니다.
+
+`benchmark/packages/`가 없으면 `build.ps1`은 고정 패키지 대신 설치된 툴킷을
+사용합니다. `-CudaRoot <CUDA 폴더>`를 지정하거나 `CUDA_PATH`를 설정하세요.
+이 모드에서는 `--inspect-only`가 보고한 실제 CUDA/cuBLAS 버전을
+`benchmark/runtime-verification.json`에 기록하고, runner가 고정 버전 대신 그
+기록과 각 trial을 대조합니다. 이 시점의 3050 빌드는 CUDA 13.5,
+`-AllowUnsupportedCompiler`, VS18 Community(`-VcVars`)를 사용했습니다.
+고정 패키지 모드는 계속 CUDA 12.6 / cuBLAS 12.6.0만 허용합니다.
 
 다른 지원 측정 모델은 빌드·메타데이터 확인·측정에 같은 값을 지정합니다.
 
@@ -84,7 +95,7 @@ schema 1의 세 항목 결과끼리 비교하는 기능은 유지합니다. 새 
 프로토콜의 네 항목 결과와만 비교할 수 있습니다. 한 run 안이나 전후 결과 사이에서
 세 항목과 네 항목을 혼합하는 것은 거부하며, 과거 결과에 TF32 값을 소급하지 않습니다.
 
-오프라인 비교도 같은 세 GPU 모델과 해당 모델의 실행물 hash를 확인합니다.
+오프라인 비교도 같은 네 GPU 모델과 해당 모델의 실행물 hash를 확인합니다.
 서로 다른 모델 간 비교는 거부하며, 다른 보드·BIOS·화면 경로의 EFI 지원을 추가하지 않습니다.
 
 출력은 세 trial의 중앙값 TFLOPS, 개별 trial, 전후 배율과 FP32 대조군 변화를

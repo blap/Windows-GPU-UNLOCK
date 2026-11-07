@@ -33,11 +33,14 @@ any nonempty `NVIDIA_TF32_OVERRIDE` rather than silently changing the environmen
 or reporting overridden FP32 work as TF32. `tf32_allowed` reports this environment
 policy, not a measured hardware unlock state.
 
-Select the RTX 3090 (default), RTX 3090 Ti or RTX 3070 Ti with
-`-Card 3090|3090ti|3070ti` when building and running. Each binary requires its named
-GPU at PCI `0000:01:00.0`; this is a measurement target, not an EFI compatibility
-verdict. Result checking remains limited to the first and last output elements,
-as in upstream.
+Select the RTX 3090 (default), RTX 3090 Ti, RTX 3070 Ti or RTX 3050 6GB Laptop
+GPU with `-Card 3090|3090ti|3070ti|3050` when building and running. Each binary
+requires its named GPU at PCI `0000:01:00.0`; this is a measurement target, not an
+EFI compatibility verdict. The laptop GPU firmware exposes no settable power
+limit, so its context records `[N/A]`; the maximum SM and memory clock settings
+are still required, and every other model still requires a numeric power limit.
+Result checking remains limited to the first and last output elements, as in
+upstream.
 
 The setup script downloads CUDA 12.6 redistributables from NVIDIA's official server, verifies sizes/hashes and prepares them within the project. It does not change the driver, ComfyUI or system PATH. Downloads and disk space are required.
 
@@ -49,6 +52,15 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\benchmark\run-benchmar
 ```
 
 The measured build used VS2019 BuildTools MSVC 14.29. For a different installation path, pass `build.ps1 -VcVars <vcvars64.bat>`. Use MSVC compatible with CUDA 12.6. Setup refuses to overwrite an existing packages directory; run it once in a fresh checkout.
+
+When `benchmark/packages/` is absent, `build.ps1` uses an installed toolkit
+instead of the pinned packages: pass `-CudaRoot <CUDA directory>` or set
+`CUDA_PATH`. That mode records the actual CUDA/cuBLAS versions reported by
+`--inspect-only` in `benchmark/runtime-verification.json`, and the runner checks
+every trial against that record instead of a fixed version. The 3050 build at
+this pin used CUDA 13.5 with `-AllowUnsupportedCompiler` and VS18 Community
+(`-VcVars`). The pinned-packages mode still requires exactly CUDA 12.6 /
+cuBLAS 12.6.0.
 
 For another listed card, use the same selection for build, metadata preflight and measurement:
 
@@ -106,7 +118,7 @@ Four-mode results can only be compared with matching four-mode results; mixing
 old/new protocols or different mode sets within a run is refused. Historical
 results do not acquire a TF32 measurement.
 
-The offline reader supports these same three GPU names and requires each model's
+The offline reader supports these same four GPU names and requires each model's
 own executable hash. It rejects comparisons between different models and does not
 add EFI support for other boards, BIOS versions or display routes.
 

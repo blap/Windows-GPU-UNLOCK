@@ -10,6 +10,8 @@ import unittest
 
 from compare_results import LEGACY_NAMES, NAMES, compare, load_run, main
 
+LAPTOP_3050 = 'NVIDIA GeForce RTX 3050 6GB Laptop GPU'
+
 
 def write_json(path, value):
     # Windows PowerShell 5.1 Set-Content -Encoding utf8 emits a BOM.
@@ -30,6 +32,9 @@ def fixture(directory, ratios=None, gpu='NVIDIA GeForce RTX 3090', card='3090',
     ratios = (1,) * len(names) if ratios is None else ratios
     assert len(ratios) == len(names), 'Fixture must provide every benchmark mode'
     directory.mkdir()
+    # Laptop firmware does not expose a settable power limit; this card records
+    # '[N/A]' while still requiring the maximum clock settings.
+    power_limit = '[N/A]' if gpu == LAPTOP_3050 else '350.00'
     context = {
         'schema_version': 1,
         'artifacts': [{'Path': f'bin\\compute-benchmark-{card}.exe', 'SHA256': 'a' * 64},
@@ -37,7 +42,7 @@ def fixture(directory, ratios=None, gpu='NVIDIA GeForce RTX 3090', card='3090',
         'runtime': {'cuda_runtime': 12060, 'cublas_major': 12, 'cublas_minor': 6,
                     'cublas_patch': 0, 'gpu_workload_run': False},
         'gpu_settings': [gpu, '00000000:01:00.0',
-                         '617.14', '350.00', '2100', '9751']}
+                         '617.14', power_limit, '2100', '9751']}
     write_json(directory / 'comparison-context.json', context)
     if four_modes:
         context['schema_version'] = 2
@@ -94,7 +99,8 @@ class ComparisonTests(unittest.TestCase):
     def test_four_modes_for_every_supported_card(self):
         for card, gpu in [('3090', 'NVIDIA GeForce RTX 3090'),
                           ('3090ti', 'NVIDIA GeForce RTX 3090 Ti'),
-                          ('3070ti', 'NVIDIA GeForce RTX 3070 Ti')]:
+                          ('3070ti', 'NVIDIA GeForce RTX 3070 Ti'),
+                          ('3050', LAPTOP_3050)]:
             with self.subTest(card=card):
                 before = Path(self.temp.name) / f'new-{card}-before'
                 after = Path(self.temp.name) / f'new-{card}-after'
@@ -181,7 +187,8 @@ class ComparisonTests(unittest.TestCase):
     def test_each_supported_card_uses_its_own_executable(self):
         for card, gpu in [('3090', 'NVIDIA GeForce RTX 3090'),
                           ('3090ti', 'NVIDIA GeForce RTX 3090 Ti'),
-                          ('3070ti', 'NVIDIA GeForce RTX 3070 Ti')]:
+                          ('3070ti', 'NVIDIA GeForce RTX 3070 Ti'),
+                          ('3050', LAPTOP_3050)]:
             with self.subTest(card=card):
                 before = Path(self.temp.name) / f'{card}-before'
                 after = Path(self.temp.name) / f'{card}-after'
@@ -242,6 +249,35 @@ class ComparisonTests(unittest.TestCase):
                     lambda c: c['gpu_settings'].__setitem__(3, '[N/A]'))
         with self.assertRaisesRegex(ValueError, 'must be available'):
             self.compare()
+
+    def test_laptop_3050_records_unavailable_power_limit(self):
+        before = Path(self.temp.name) / '3050-before'
+        fixture(before, gpu=LAPTOP_3050, card='3050', four_modes=True)
+        context, identity, values = load_run(before)
+        self.assertEqual(context['gpu_settings'][3], '[N/A]')
+        self.assertEqual(identity['gpu'], LAPTOP_3050)
+        self.assertEqual(context['artifacts'].get('bin/compute-benchmark-3050.exe'),
+                         'a' * 64)
+        self.assertEqual(len(values[NAMES[3]]), 3)
+
+    def test_laptop_3050_still_requires_max_clocks(self):
+        for index in (4, 5):
+            with self.subTest(index=index):
+                before = Path(self.temp.name) / f'3050-clocks-{index}'
+                fixture(before, gpu=LAPTOP_3050, card='3050', four_modes=True)
+                path = before / 'comparison-context.json'
+                context = json.loads(path.read_text(encoding='utf-8-sig'))
+                context['gpu_settings'][index] = '[N/A]'
+                write_json(path, context)
+                seal(before)
+                with self.assertRaisesRegex(ValueError, 'must be available'):
+                    load_run(before)
+
+    def test_laptop_3050_requires_its_own_executable(self):
+        before = Path(self.temp.name) / '3050-wrong-exe'
+        fixture(before, gpu=LAPTOP_3050, card='3090', four_modes=True)
+        with self.assertRaisesRegex(ValueError, 'selected benchmark executable'):
+            load_run(before)
 
     def test_artifact_order_and_hash_case_are_not_conditions(self):
         def reorder(context):

@@ -1,12 +1,12 @@
 # Modified 2026-10-19/20 for Windows GPU UNLOCK; changes documented in CHANGES.md.
-param([switch]$PreflightOnly,[ValidateSet('3090','3090ti','3070ti')][string]$Card='3090')
+param([switch]$PreflightOnly,[ValidateSet('3090','3090ti','3070ti','3050')][string]$Card='3090')
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $benchmarkNames = @('fp32_pedantic','fp16_tensor_fp32_accumulate','bf16_tensor_fp32_accumulate','tf32_tensor_fp32_accumulate')
 # Reject overrides before executable/GPU queries; metadata inspection alone never runs GEMM.
 if (![string]::IsNullOrEmpty($env:NVIDIA_TF32_OVERRIDE)) { throw 'Unset NVIDIA_TF32_OVERRIDE before running the four-mode benchmark' }
 $exe = Join-Path $root "bin\compute-benchmark-$Card.exe"
-$gpuName = @{'3090'='NVIDIA GeForce RTX 3090';'3090ti'='NVIDIA GeForce RTX 3090 Ti';'3070ti'='NVIDIA GeForce RTX 3070 Ti'}[$Card]
+$gpuName = @{'3090'='NVIDIA GeForce RTX 3090';'3090ti'='NVIDIA GeForce RTX 3090 Ti';'3070ti'='NVIDIA GeForce RTX 3070 Ti';'3050'='NVIDIA GeForce RTX 3050 6GB Laptop GPU'}[$Card]
 if (-not (Test-Path -LiteralPath $exe)) { throw 'Build the benchmark first' }
 $manifest = Get-Content -LiteralPath (Join-Path $root 'build-manifest.json') -Raw | ConvertFrom-Json
 $selectedArtifacts = 0
@@ -20,6 +20,11 @@ if ($LASTEXITCODE -ne 0) { throw 'Runtime metadata check failed' }
 Write-Output $inspect
 $runtime = $inspect | ConvertFrom-Json
 if (($runtime.benchmark_protocol -isnot [int] -and $runtime.benchmark_protocol -isnot [long]) -or $runtime.benchmark_protocol -ne 2 -or $runtime.tf32_allowed -isnot [bool] -or !$runtime.tf32_allowed) { throw 'Rebuild the benchmark: four-mode TF32 protocol is required' }
+# Tie the measurements to the toolkit the build actually used, not a pinned version.
+$verified = Get-Content -LiteralPath (Join-Path $root 'runtime-verification.json') -Raw | ConvertFrom-Json
+if ($runtime.cuda_runtime -ne $verified.cuda_runtime -or $runtime.cublas_major -ne $verified.cublas_major -or
+    $runtime.cublas_minor -ne $verified.cublas_minor -or $runtime.cublas_patch -ne $verified.cublas_patch) { throw 'Runtime differs from the build verification record; rebuild the benchmark' }
+$verifiedCublas = $verified.cublas_major * 10000 + $verified.cublas_minor * 100 + $verified.cublas_patch
 if ($PreflightOnly) { Write-Output 'Preflight only: no GPU workload run'; exit 0 }
 function Assert-GpuIdle {
     $rows = @(& nvidia-smi --query-gpu=name,pci.bus_id,driver_version,utilization.gpu,memory.used,temperature.gpu --format=csv,noheader,nounits)
@@ -58,7 +63,7 @@ for ($trial = 1; $trial -le 3; $trial++) {
     $json = & $exe 2> (Join-Path $resultRoot "trial-$trial.stderr.txt")
     if ($LASTEXITCODE -ne 0) { throw "Benchmark failed in trial $trial; keep partial evidence in $resultRoot" }
     $parsed = $json | ConvertFrom-Json
-    if ($parsed.gpu -ne $gpuName -or $parsed.cuda_runtime -ne 12060 -or $parsed.cublas -ne 120600 -or $parsed.benchmarks.Count -ne 4 -or
+    if ($parsed.gpu -ne $gpuName -or $parsed.cuda_runtime -ne $verified.cuda_runtime -or $parsed.cublas -ne $verifiedCublas -or $parsed.benchmarks.Count -ne 4 -or
         ($parsed.benchmark_protocol -isnot [int] -and $parsed.benchmark_protocol -isnot [long]) -or $parsed.benchmark_protocol -ne 2 -or $parsed.tf32_allowed -isnot [bool] -or !$parsed.tf32_allowed) { throw 'Unexpected benchmark metadata' }
     foreach ($name in $benchmarkNames) {
         $matched = @($parsed.benchmarks | Where-Object name -CEQ $name)

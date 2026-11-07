@@ -1,5 +1,28 @@
 # Changes
 
+## Unreleased — RTX 3050 6GB Laptop benchmark target and external CUDA mode
+
+- Add `benchmark/compute-benchmark-3050.cu` and `-Card 3050` to
+  `build.ps1`/`run-benchmark.ps1`, and register
+  `NVIDIA GeForce RTX 3050 6GB Laptop GPU` in `compare_results.py`. The binary
+  keeps the four-mode 4096/30-sample/two-second protocol and requires the exact
+  model at `0000:01:00.0`.
+- Accept `power.limit=[N/A]` only for the 3050. Maximum SM and memory clock
+  settings stay mandatory, and every other model still needs a numeric power
+  limit; the runner and comparison context keep recording all three values.
+- Add external-toolkit mode to `build.ps1` (`-CudaRoot` or `CUDA_PATH`) for
+  machines without `benchmark/packages/`. It records the real CUDA/cuBLAS
+  versions in `runtime-verification.json`, and `run-benchmark.ps1` validates the
+  metadata check and every trial against that record instead of hardcoded 12.6
+  values. Pinned-packages mode still requires CUDA 12.6 / cuBLAS 12.6.0.
+- Extend the host tests: `test_compare_results.py` covers the laptop fixture,
+  the scoped `[N/A]` power rule and the per-model executable (31 tests);
+  `test-runner.ps1` runs all 20 synthetic scenarios for each of the four cards.
+- Built the 3050 binary with CUDA 13.5 and VS18, then measured a stock baseline
+  on the real card (driver 621.01): medians of three trials were 5.67 TFLOPS
+  FP32, 18.06 FP16, 19.23 BF16 and 9.80 TF32. This is a current-state
+  measurement only; no unlock ran on this machine and no speedup is implied.
+
 ## Unreleased — opt-in GA107 experimental write profile (hardware untested)
 
 - Add `GU_EXPERIMENTAL_GA107`, an opt-in compile-time target for the RTX 3050
