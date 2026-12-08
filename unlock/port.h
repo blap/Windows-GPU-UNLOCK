@@ -14,6 +14,18 @@
 #define GU_DEVICE_MEMORY_SIZE 0x1800U
 #define GU_PROM_SHA256 "875f06080b2f44e2aa1a594c443be7f268ec4ba2021d2f03f0336dfe2bb59cce"
 #define GU_TARGET_NAME "RTX3050 6GB Laptop (10de:25ec)"
+#elif defined(GU_GB206_2D04)
+/* GB206 target: RTX 5060 Ti 16GB, 10de:2d04, subsystem 1462:5351 (MSI).
+ * Blackwell has no unlock path (encrypted RISC-V boot; upstream marks the
+ * family "Not supported"). This target is a read-only pre-boot capture only,
+ * stricter than GA107: no experimental or write-test build exists at all.
+ * BAR0 is discovered at runtime; the PROM window is opt-in because its
+ * Blackwell placement is unverified. */
+#define GU_BOARD_ID 0x2d0410deU
+#define GU_BOARD_SUBSYSTEM 0x53511462U
+#define GU_DEVICE_MEMORY_SIZE 0x4000U
+#define GU_PROM_SHA256 "not-pinned-blackwell-capture-only"
+#define GU_TARGET_NAME "RTX5060Ti 16GB (10de:2d04)"
 #else
 #define GU_BOARD_ID 0x220410deU
 #define GU_BOARD_SUBSYSTEM 0x145410deU
@@ -23,6 +35,19 @@
 #define GU_DEVICE_MEMORY_SIZE 0x6000U
 #define GU_PROM_SHA256 "8ea297373e9e5d3600ff41ad9fae88f2d14c98c017d100669f7333981da673b4"
 #define GU_TARGET_NAME "RTX3090 24GB (10de:2204)"
+#endif
+/* Shared structural paths of the exact-card diagnostic targets (GA107 in any
+   mode, GB206 always). GU_DIAG_CAPTURE is the read-only capture subset. */
+#if defined(GU_GA107_25EC) || defined(GU_GB206_2D04)
+#define GU_DIAG_TARGET 1
+#endif
+#if (defined(GU_GA107_25EC) && !defined(GU_EXPERIMENTAL_GA107)) || defined(GU_GB206_2D04)
+#define GU_DIAG_CAPTURE 1
+#ifdef GU_GB206_2D04
+#define GU_DIAG_PREFIX "GB206"
+#else
+#define GU_DIAG_PREFIX "GA107"
+#endif
 #endif
 /* The default artifact is read-only. Legacy host containment tests are never
    a production enable switch; experimental firmware requires its own define. */
@@ -86,6 +111,18 @@
 #endif
 #if defined(GU_GA107_25EC) && !defined(GU_EXPERIMENTAL_GA107) && GU_PREFLIGHT_ONLY != 1
 #error GA107 target requires the read-only preflight path unless GU_EXPERIMENTAL_GA107 is selected
+#endif
+#if defined(GU_GB206_2D04) && defined(GU_GA107_25EC)
+#error Select exactly one GPU target
+#endif
+#if defined(GU_GB206_2D04) && (defined(GU_EXPERIMENTAL_3090) || defined(GU_EXPERIMENTAL_GA107) || defined(GU_HOST_WRITE_TEST))
+#error GB206 target is a read-only diagnostic; no experimental or write-test build exists for Blackwell
+#endif
+#if defined(GU_GB206_2D04) && GU_PREFLIGHT_ONLY != 1
+#error GB206 target requires the read-only preflight path
+#endif
+#if defined(GU_GB206_PROM_CAPTURE) && !defined(GU_GB206_2D04)
+#error GU_GB206_PROM_CAPTURE requires the GB206 target
 #endif
 #if defined(GU_ENTRY_LATCHED_SS1_PRESERVE) || defined(GU_ENTRY_LATCHED_SS1_FULL)
 #define GU_ENTRY_LATCHED 1

@@ -352,6 +352,8 @@ static EFI_STATUS EFIAPI file_open(EFI_FILE_PROTOCOL *f,EFI_FILE_PROTOCOL **out,
   if(v->kind==0 && !strcmp(path,"\\GA107-EXPERIMENTAL"))target=1;
 #elif defined(GU_GA107_25EC)
   if(v->kind==0 && !strcmp(path,"\\GA107-PREFLIGHT"))target=1;
+#elif defined(GU_GB206_2D04)
+  if(v->kind==0 && !strcmp(path,"\\GB206-PREFLIGHT"))target=1;
 #elif defined(GU_EXPERIMENTAL_3090)
   if(v->kind==0 && !strcmp(path,"\\RTX3090-UNLOCK"))target=1;
 #else

@@ -26,10 +26,9 @@ BOOLEAN GuCheckConfig(const UINT32 Config[64], UINTN Segment, UINTN Bus,
 
   if (Out == NULL) return FALSE;
   *Out = Caps;
-#ifdef GU_GA107_25EC
-  /* The laptop dGPU is not guaranteed to stay at 01:00.0 across firmware
-     revisions; the capture logs the actual BDF. Identity and capability
-     structure remain enforced. */
+#if defined(GU_GA107_25EC) || defined(GU_GB206_2D04)
+  /* The diagnostic targets do not pin the BDF; the capture logs the actual
+     location. Identity and capability structure remain enforced. */
   (void)Bus; (void)Device; (void)Function;
   if (Config == NULL || Segment != 0)
     return FALSE;

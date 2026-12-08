@@ -1,5 +1,42 @@
 # Changes
 
+## Unreleased — GB206 (RTX 5060 Ti) read-only diagnostic target and 5060ti benchmark
+
+- Add `GU_GB206_2D04`, a strictly read-only UEFI preflight target for the RTX 5060
+  Ti 16GB (`10de:2d04`, subsystem `1462:5351`, MSI). Blackwell has no unlock path
+  (upstream marks the family "Not supported"; encrypted RISC-V boot), so every
+  experimental/write-test define is rejected at compile time and the binary can
+  never arm. New shared macros `GU_DIAG_TARGET`/`GU_DIAG_CAPTURE`/`GU_DIAG_PREFIX`
+  reuse the GA107 capture structure without changing GA107 output.
+- Blackwell safety limits: the MMIO allowlist is only PMC BOOT_0/1 (`0x0`/`0x4`);
+  Ampere selector/GFW/WPR2/layout offsets are never read and `LayoutEstimate` is
+  excluded. ColdCheck reads only the two PMC straps via `GuRead32Optional` and
+  returns `EFI_NOT_READY`. The 1 MiB PROM window at `BAR0+0x300000` is unverified
+  on Blackwell and is skipped by default; `-BlackwellPromCapture`
+  (`GU_GB206_PROM_CAPTURE`) opts in to a hash-only capture with no pinned hash.
+  BAR0 discovery accepts a full 16 GiB Resizable BAR aperture above 4 GiB.
+- `build.ps1 -Gpu GB206-2D04` emits `build/gb206/RTX5060TI-PREFLIGHT.EFI`
+  (`Mode=gb206-diagnostic-preflight-only`, `CanArm=false`, `HardwareTested=false`).
+  `test-all.ps1 -Gpu GB206-2D04` runs the new `tests/test_gb206_preflight.c` host
+  suite: synthetic GB206 config/BAR/GOP, zero writes/DMA/FLR/ownership, PMC-only
+  MMIO contract, PROM skip, identity/subsystem/capability-chain rejection, ReBAR
+  aperture, empty firmware tables and unreadable-strap refusal. GA107 and RTX3090
+  suites remain green. The GB206 preflight has never run on real silicon.
+- Add `benchmark/compute-benchmark-5060ti.cu` and `-Card 5060ti` to
+  `build.ps1`/`run-benchmark.ps1`/`test-runner.ps1`, and register
+  `NVIDIA GeForce RTX 5060 Ti` in `compare_results.py`. Blackwell requires
+  `sm_120`, so the 5060ti build refuses the pinned CUDA 12.6 packages and needs an
+  external CUDA 13.x toolkit (`-CudaRoot`/`CUDA_PATH`). The default `-VcVars` now
+  points at VS 18 Community.
+- Built the 5060ti binary with CUDA 13.5 (cuBLAS 13.10) and VS18, then measured a
+  stock baseline on the real RTX 5060 Ti (driver 621.01): medians of three trials
+  were 18.87 TFLOPS FP32, 50.25 FP16, 50.09 BF16 and 25.96 TF32
+  (`benchmark/results/20261114-173222-353`). Current-state measurement only; no
+  unlock ran or is possible on this Blackwell card.
+- See `gb206-preflight/README.md` (PT) for the USB boot procedure, risks and the
+  online references (upstream FAQ/issue #83; Windows port issue #274, whose
+  missing pre-boot data this capture supplies).
+
 ## Unreleased — RTX 3050 6GB Laptop benchmark target and external CUDA mode
 
 - Add `benchmark/compute-benchmark-3050.cu` and `-Card 3050` to

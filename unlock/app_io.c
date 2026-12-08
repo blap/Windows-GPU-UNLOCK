@@ -90,6 +90,8 @@ EFI_STATUS GuIoOpen(EFI_HANDLE Image,EFI_SYSTEM_TABLE *St) {
   status=Root->Open(Root,&Parent,L"\\GA107-EXPERIMENTAL",EFI_FILE_MODE_READ|EFI_FILE_MODE_WRITE,0);
 #elif defined(GU_GA107_25EC)
   status=Root->Open(Root,&Parent,L"\\GA107-PREFLIGHT",EFI_FILE_MODE_READ|EFI_FILE_MODE_WRITE,0);
+#elif defined(GU_GB206_2D04)
+  status=Root->Open(Root,&Parent,L"\\GB206-PREFLIGHT",EFI_FILE_MODE_READ|EFI_FILE_MODE_WRITE,0);
 #elif defined(GU_EXPERIMENTAL_3090)
   status=Root->Open(Root,&Parent,L"\\RTX3090-UNLOCK",EFI_FILE_MODE_READ|EFI_FILE_MODE_WRITE,0);
 #else
@@ -117,6 +119,8 @@ EFI_STATUS GuIoOpen(EFI_HANDLE Image,EFI_SYSTEM_TABLE *St) {
     GuLog("RTX3050 GA107 EXPERIMENTAL MANUAL UNLOCK\nRUN%02u\nManual U starts one hardware transaction; Esc or timeout cancels. Hardware success unverified.\n",(unsigned)slot);
 #elif defined(GU_GA107_25EC)
     GuLog("GA107 read-only cold-state diagnostic (RTX 3050 6GB Laptop, 10de:25ec)\nRUN%02u\nCannot arm: GPU writes, DMA, reset and driver release are blocked.\nCapture chip/BAR/PROM/selectors and return to firmware.\n",(unsigned)slot);
+#elif defined(GU_GB206_2D04)
+    GuLog("GB206 read-only cold-state diagnostic (RTX 5060 Ti 16GB, 10de:2d04)\nRUN%02u\nCannot arm: GPU writes, DMA, reset and driver release are blocked.\nBlackwell has no unlock path; identity/BAR/topology capture only.\n",(unsigned)slot);
 #elif defined(GU_EXPERIMENTAL_3090)
     GuLog("RTX3090 AMD EXPERIMENTAL MANUAL UNLOCK\nRUN%02u\nManual U starts one hardware transaction; Esc or timeout cancels. Hardware success unverified.\n",(unsigned)slot);
 #else

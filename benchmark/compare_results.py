@@ -18,7 +18,8 @@ IDENTITY = ('gpu', 'pci', 'compute_capability', 'cuda_runtime',
 CARDS = {'NVIDIA GeForce RTX 3090': '3090',
          'NVIDIA GeForce RTX 3090 Ti': '3090ti',
          'NVIDIA GeForce RTX 3070 Ti': '3070ti',
-         'NVIDIA GeForce RTX 3050 6GB Laptop GPU': '3050'}
+         'NVIDIA GeForce RTX 3050 6GB Laptop GPU': '3050',
+         'NVIDIA GeForce RTX 5060 Ti': '5060ti'}
 # Laptop firmware exposes no settable power limit; everything else must be numeric.
 NO_POWER_LIMIT = 'NVIDIA GeForce RTX 3050 6GB Laptop GPU'
 

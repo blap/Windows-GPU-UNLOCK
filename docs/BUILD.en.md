@@ -19,6 +19,18 @@ Output:
 unlock/build/experimental/entryLatchedSs1Full/RTX3090-EXPERIMENTAL-entryLatchedSs1Full.EFI
 ```
 
+### GB206 (RTX 5060 Ti) read-only diagnostic
+
+`-Gpu GB206-2D04` builds `unlock/build/gb206/RTX5060TI-PREFLIGHT.EFI`, a strictly
+read-only Blackwell preflight (no unlock path exists for the RTX 50 series). It
+reads only PMC BOOT_0/1 over MMIO and skips the unverified PROM window unless
+`-BlackwellPromCapture` is passed. Experimental and stock-profile switches are
+rejected. See `gb206-preflight/README.md` for the USB procedure and risks.
+
+The `5060ti` benchmark card needs `sm_120`, which the pinned CUDA 12.6 packages
+cannot target: build it with an external CUDA 13.x toolkit
+(`benchmark/build.ps1 -Card 5060ti -CudaRoot <CUDA 13.x>`).
+
 The build checks PE/COFF structure. During original public preparation, a rebuild with clang 20.1.8 matched the successful USB EFI SHA-256. Compare a new build using `Get-FileHash`. `HardwareTested=false` in a new build manifest means the automated build did not test real hardware. Historical successful-case evidence is kept separately in `evidence/`.
 
 ## Host mock checks

@@ -1,12 +1,17 @@
 # Modified 2026-10-19/20 for Windows GPU UNLOCK; changes documented in CHANGES.md.
 param(
-    [string]$VcVars='C:\Program Files (x86)\Microsoft Visual Studio\2019\BuildTools\VC\Auxiliary\Build\vcvars64.bat',
+    [string]$VcVars='C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat',
     [switch]$AllowUnsupportedCompiler,
-    [ValidateSet('3090','3090ti','3070ti','3050')][string]$Card='3090',
+    [ValidateSet('3090','3090ti','3070ti','3050','5060ti')][string]$Card='3090',
     [string]$CudaRoot='')
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $packages = Join-Path $root 'packages'
+# Blackwell (sm_120) needs CUDA 13.x; the pinned 12.6 packages cannot target it.
+$arch = if ($Card -eq '5060ti') { 'sm_120' } else { 'sm_86' }
+if ($Card -eq '5060ti' -and (Test-Path -LiteralPath $packages)) {
+    throw 'Card 5060ti (Blackwell, sm_120) requires an external CUDA 13.x toolkit: pass -CudaRoot or set CUDA_PATH. The pinned CUDA 12.6 packages do not support sm_120.'
+}
 if (Test-Path -LiteralPath $packages) {
     # Reproducible toolchain from setup.ps1: NVIDIA's pinned CUDA 12.6 redistributables.
     $nvcc = Join-Path $root 'packages\cuda_nvcc\cuda_nvcc-windows-x86_64-12.6.20-archive'
@@ -45,7 +50,7 @@ foreach ($line in $vcLines) {
 # CUDA 12.6 nvcc predates MSVC 14.4x (VS 2022 17.14); opt in explicitly when building with it.
 $arguments = @()
 if ($AllowUnsupportedCompiler) { $arguments += '-allow-unsupported-compiler' }
-$arguments += @('-std=c++17', '-O3', '-arch=sm_86', '-Xcompiler', '/utf-8')
+$arguments += @('-std=c++17', '-O3', "-arch=$arch", '-Xcompiler', '/utf-8')
 $arguments += @($includeDirs | ForEach-Object { "-I$_" })
 $arguments += @($libraryDirs | ForEach-Object { "-L$_" })
 $arguments += @((Join-Path $root "compute-benchmark-$Card.cu"), '-lcublas', '-o', (Join-Path $bin "compute-benchmark-$Card.exe"))
